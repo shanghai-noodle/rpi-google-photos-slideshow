@@ -208,13 +208,14 @@ WEB_PORTAL_HTML = """<!DOCTYPE html>
     --backdrop-bg: rgba(15, 23, 42, 0.45);
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  html { -webkit-text-size-adjust: 100%; }
+  html { -webkit-text-size-adjust: 100%; overflow-x: hidden; overflow-x: clip; }
   body {
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
     background: var(--md-sys-color-surface);
     color: var(--md-sys-color-on-surface);
     line-height: 1.5;
     padding: 16px 14px 48px;
+    overflow-x: hidden; overflow-x: clip;
     transition: background-color 0.18s ease, color 0.18s ease;
     -webkit-font-smoothing: antialiased;
   }
@@ -232,7 +233,7 @@ WEB_PORTAL_HTML = """<!DOCTYPE html>
   .m3-icon { width: 19px; height: 19px; flex-shrink: 0; display: inline-block; }
   .m3-icon-brand { width: 24px; height: 24px; color: var(--md-sys-color-accent-text); }
   .m3-icon-sm { width: 15px; height: 15px; flex-shrink: 0; color: var(--md-sys-color-on-surface-variant); }
-  .container { max-width: 820px; margin: 0 auto; }
+  .container { max-width: 820px; width: 100%; min-width: 0; margin: 0 auto; }
   .top-app-bar {
     display: flex; align-items: center; justify-content: space-between;
     flex-wrap: wrap; gap: 12px; margin-bottom: 16px;
@@ -303,7 +304,7 @@ WEB_PORTAL_HTML = """<!DOCTYPE html>
     width: 100%;
   }
   md-tabs:not(:defined) {
-    display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px;
   }
   md-primary-tab:not(:defined) {
     display: inline-flex; align-items: center; justify-content: center; gap: 8px;
@@ -326,6 +327,7 @@ WEB_PORTAL_HTML = """<!DOCTYPE html>
     border: 1.5px solid var(--md-sys-color-card-border);
     box-shadow: var(--card-shadow);
     border-radius: 20px; padding: 20px; margin-bottom: 16px;
+    min-width: 0; max-width: 100%;
   }
   .card-header {
     display: flex; align-items: center; justify-content: space-between;
@@ -344,6 +346,7 @@ WEB_PORTAL_HTML = """<!DOCTYPE html>
   .badge {
     display: inline-flex; align-items: center; gap: 6px;
     padding: 5px 12px; border-radius: 999px; font-size: 0.78rem; font-weight: 600;
+    min-width: 0; max-width: 100%;
     background: var(--md-sys-color-surface-container-high);
     color: var(--md-sys-color-on-surface-variant);
     border: 1.5px solid var(--md-sys-color-subtle-border);
@@ -375,6 +378,14 @@ WEB_PORTAL_HTML = """<!DOCTYPE html>
     background: var(--md-sys-color-surface-container-high);
     color: var(--md-sys-color-on-surface-variant);
   }
+  #active-album-title-badge { max-width: 100%; min-width: 0; overflow: hidden; }
+  .active-badge-inner {
+    display: inline-flex; align-items: center; gap: 5px;
+    min-width: 0; max-width: 100%;
+  }
+  .active-badge-text {
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
 
   /* M3 Buttons (custom properties prevent :hover specificity collisions) */
   button, .m3-btn {
@@ -393,7 +404,7 @@ WEB_PORTAL_HTML = """<!DOCTYPE html>
     min-height: 44px; padding: 10px 18px; border-radius: 999px;
     cursor: pointer; transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
     display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-    text-decoration: none;
+    max-width: 100%; text-decoration: none;
   }
   button .m3-icon-sm, .m3-btn .m3-icon-sm { color: currentColor; }
   button:hover:not(:disabled), .m3-btn:hover:not(:disabled) {
@@ -506,7 +517,7 @@ WEB_PORTAL_HTML = """<!DOCTYPE html>
     gap: 10px; margin-bottom: 10px;
   }
   .btn-grid {
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
     gap: 10px;
   }
   .recent-stream-box {
@@ -519,7 +530,7 @@ WEB_PORTAL_HTML = """<!DOCTYPE html>
     display: flex; align-items: center; gap: 6px;
   }
   .recent-btn-row {
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
     gap: 10px;
   }
   .recent-banner {
@@ -531,12 +542,13 @@ WEB_PORTAL_HTML = """<!DOCTYPE html>
     font-size: 0.86rem; font-weight: 700;
   }
   .recent-banner-left {
-    display: inline-flex; align-items: center; gap: 8px; min-width: 0;
+    display: inline-flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%;
   }
+  #recent-stream-text { min-width: 0; overflow-wrap: anywhere; }
 
   /* Photo Creation Timeline Heat Map */
   .heatmap-summary-grid {
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
     gap: 10px; margin-bottom: 14px;
   }
   .heatmap-legend-row {
@@ -661,7 +673,7 @@ WEB_PORTAL_HTML = """<!DOCTYPE html>
 
   /* Forms & Outlined Inputs */
   .form-grid {
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr));
     gap: 14px;
   }
   .form-group { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
@@ -693,7 +705,7 @@ WEB_PORTAL_HTML = """<!DOCTYPE html>
   }
   .switch-field-row label {
     color: var(--md-sys-color-on-surface); font-size: 0.9rem; font-weight: 600;
-    cursor: pointer; flex: 1;
+    cursor: pointer; flex: 1; min-width: 0; overflow-wrap: anywhere;
   }
   .m3-toggle {
     appearance: none; -webkit-appearance: none; position: relative;
@@ -747,11 +759,11 @@ WEB_PORTAL_HTML = """<!DOCTYPE html>
 
   /* Fleet & Saved Albums */
   .fleet-grid {
-    display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-    gap: 10px; margin-top: 10px;
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
+    gap: 10px; margin-top: 10px; min-width: 0;
   }
   .fleet-pill {
-    position: relative; overflow: hidden;
+    position: relative; overflow: hidden; min-width: 0; max-width: 100%;
     background: var(--md-sys-color-surface-container-low);
     border: 1.5px solid var(--md-sys-color-subtle-border);
     border-radius: 14px; padding: 12px 14px; cursor: pointer;
@@ -874,12 +886,13 @@ WEB_PORTAL_HTML = """<!DOCTYPE html>
   }
   .album-input-row {
     display: flex; align-items: stretch; gap: 8px;
+    min-width: 0; max-width: 100%; width: 100%;
   }
   .album-input-row input { flex: 1; min-width: 0; }
   .album-input-row button { flex-shrink: 0; white-space: nowrap; }
   .active-albums-bar {
     display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
-    margin-bottom: 10px;
+    margin-bottom: 10px; min-width: 0; max-width: 100%; width: 100%;
   }
   .active-albums-count {
     font-size: 0.76rem; font-weight: 600;
@@ -887,27 +900,30 @@ WEB_PORTAL_HTML = """<!DOCTYPE html>
     margin-right: 2px;
   }
   .active-album-chip {
-    display: inline-flex; align-items: center; gap: 6px; max-width: 100%;
+    display: inline-flex; align-items: center; gap: 6px;
+    min-width: 0; max-width: 100%; overflow: hidden;
     padding: 5px 8px 5px 10px; border-radius: 999px; font-size: 0.8rem; font-weight: 600;
     background: var(--md-sys-color-surface-container-high);
     border: 1.5px solid var(--md-sys-color-success);
     color: var(--md-sys-color-on-surface);
   }
   .active-album-chip-text {
-    max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    flex: 0 1 auto; min-width: 0; max-width: 100%;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .chip-remove-btn {
     border: none; background: transparent; color: var(--md-sys-color-on-surface-variant);
     cursor: pointer; padding: 2px; border-radius: 999px; display: inline-flex; align-items: center;
-    justify-content: center; width: 22px; height: 22px;
+    justify-content: center; width: 22px; height: 22px; flex-shrink: 0;
   }
   .chip-remove-btn:hover { background: var(--md-sys-color-subtle-hover); color: var(--md-sys-color-on-surface); }
   .saved-albums-grid {
-    display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-    gap: 10px; margin-top: 4px;
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
+    gap: 10px; margin-top: 4px; min-width: 0; width: 100%;
   }
   .saved-album-pill {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    min-width: 0; max-width: 100%; width: 100%; overflow: hidden;
     background: var(--md-sys-color-surface-container-low);
     border: 1.5px solid var(--md-sys-color-subtle-border);
     border-radius: 14px; padding: 10px 12px; cursor: pointer;
@@ -921,9 +937,12 @@ WEB_PORTAL_HTML = """<!DOCTYPE html>
     border-color: var(--md-sys-color-success);
     background: var(--md-sys-color-surface-container-high);
   }
-  .saved-album-info { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
+  .saved-album-info {
+    display: flex; flex-direction: column; gap: 3px;
+    min-width: 0; max-width: 100%; flex: 1 1 0%; overflow: hidden;
+  }
   .saved-album-title {
-    display: flex; align-items: flex-start; gap: 8px;
+    display: flex; align-items: flex-start; gap: 8px; min-width: 0; max-width: 100%;
     font-weight: 600; font-size: 0.9rem; line-height: 1.3; color: var(--md-sys-color-on-surface);
   }
   .saved-album-service-icon {
@@ -935,11 +954,12 @@ WEB_PORTAL_HTML = """<!DOCTYPE html>
     overflow: hidden; overflow-wrap: anywhere; min-width: 0;
   }
   .saved-album-meta {
+    display: block; min-width: 0; max-width: 100%;
     font-size: 0.74rem; color: var(--md-sys-color-on-surface-variant);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     padding-left: 28px;
   }
-  .saved-album-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+  .saved-album-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; flex-wrap: wrap; max-width: 100%; }
   .saved-use-btn { min-height: 36px; padding: 6px 12px; font-size: 0.78rem; }
 
   /* Banners, Logs & Modals */
@@ -1026,7 +1046,7 @@ WEB_PORTAL_HTML = """<!DOCTYPE html>
     .desktop-tabs-wrap { display: none; }
     .m3-nav-bar {
       position: fixed; left: 0; right: 0; bottom: 0; z-index: 8000;
-      display: grid; grid-template-columns: repeat(3, 1fr);
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
       height: calc(74px + env(safe-area-inset-bottom, 0px));
       padding: 6px 8px env(safe-area-inset-bottom, 0px);
       background: var(--nav-bg); backdrop-filter: blur(12px);
@@ -1059,7 +1079,7 @@ WEB_PORTAL_HTML = """<!DOCTYPE html>
       color: var(--md-sys-color-on-secondary-container);
     }
     .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .form-grid { grid-template-columns: 1fr; }
+    .form-grid { grid-template-columns: minmax(0, 1fr); }
     input[type="text"], input[type="password"], input[type="number"], input[type="time"], select {
       font-size: 16px; min-height: 48px;
     }
@@ -1083,10 +1103,10 @@ WEB_PORTAL_HTML = """<!DOCTYPE html>
     /* Controls: roomy, evenly sized, wrap-safe buttons */
     .stat-label { letter-spacing: 0.02em; }
     .stat-val { font-size: 0.88rem; }
-    .transport-row { grid-template-columns: 1fr 1fr; gap: 10px; }
+    .transport-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
     .transport-row #btn-pause { grid-column: 1 / -1; order: -1; min-height: 52px; }
-    .btn-grid { grid-template-columns: 1fr 1fr; gap: 10px; }
-    .recent-btn-row { grid-template-columns: 1fr 1fr; gap: 10px; }
+    .btn-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .recent-btn-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
     .btn-grid > button, .transport-row > button, .recent-btn-row > button {
       border-radius: 26px; padding: 10px 14px; min-height: 52px;
       line-height: 1.2; text-align: center;
@@ -1097,19 +1117,24 @@ WEB_PORTAL_HTML = """<!DOCTYPE html>
       max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 0.72rem;
     }
   }
+  @media (max-width: 480px) {
+    .album-input-row { flex-direction: column; }
+    .album-input-row button { width: 100%; }
+  }
   @media (max-width: 400px) {
     body { padding-left: 10px; padding-right: 10px; }
     .m3-card { padding: 14px; }
-    .btn-grid { grid-template-columns: 1fr; }
+    .btn-grid { grid-template-columns: minmax(0, 1fr); }
     .m3-nav-pill { width: 52px; }
     .stat-box { padding: 10px 12px; }
     .webframe-url-pill { font-size: 0.8rem; }
   }
   @media (max-width: 680px) {
-    .fleet-grid { grid-template-columns: 1fr; }
-    .saved-albums-grid { grid-template-columns: 1fr; }
+    .fleet-grid { grid-template-columns: minmax(0, 1fr); }
+    .saved-albums-grid { grid-template-columns: minmax(0, 1fr); }
     .saved-album-pill { flex-wrap: wrap; align-items: flex-start; gap: 8px; }
-    .saved-album-info { flex: 1 1 100%; }
+    .saved-album-info { flex: 1 1 100%; width: 100%; min-width: 0; max-width: 100%; }
+    .saved-album-meta { padding-left: 28px; max-width: 100%; }
     .saved-album-actions { width: 100%; justify-content: flex-end; }
   }
   @media (prefers-reduced-motion: reduce) {
@@ -3763,12 +3788,12 @@ function renderSavedAlbums(list, currentAlbum, currentTitle, activeAlbumsList, t
       const multiLabel = (lastActiveAlbumTitle && !isGenericOrUrlAlbumName(lastActiveAlbumTitle, lastActiveAlbumUrl))
         ? lastActiveAlbumTitle
         : t('badge_multi_active', {count: activeAlbumsSelection.length});
-      badgeEl.innerHTML = `<span style="display:inline-flex;align-items:center;gap:5px;"><span class="saved-album-service-icon" style="width:16px;height:16px;margin-top:0;">${activeSvg}</span><span>${escapeHtml(multiLabel)}</span></span>`;
+      badgeEl.innerHTML = `<span class="active-badge-inner"><span class="saved-album-service-icon" style="width:16px;height:16px;margin-top:0;">${activeSvg}</span><span class="active-badge-text">${escapeHtml(multiLabel)}</span></span>`;
       badgeEl.classList.remove('hidden');
     } else if (lastActiveAlbumTitle && lastActiveAlbumUrl && lastActiveAlbumUrl !== 'demo' && !isGenericOrUrlAlbumName(lastActiveAlbumTitle, lastActiveAlbumUrl)) {
       const activeIsBaidu = lastActiveAlbumUrl.toLowerCase().includes('pan.baidu.com');
       const activeSvg = activeIsBaidu ? baiduPanSvg : googlePhotosSvg;
-      badgeEl.innerHTML = `<span style="display:inline-flex;align-items:center;gap:5px;"><span class="saved-album-service-icon" style="width:16px;height:16px;margin-top:0;">${activeSvg}</span><span>${escapeHtml(lastActiveAlbumTitle)}</span></span>`;
+      badgeEl.innerHTML = `<span class="active-badge-inner"><span class="saved-album-service-icon" style="width:16px;height:16px;margin-top:0;">${activeSvg}</span><span class="active-badge-text">${escapeHtml(lastActiveAlbumTitle)}</span></span>`;
       badgeEl.classList.remove('hidden');
     } else {
       badgeEl.classList.add('hidden');

@@ -760,6 +760,200 @@ class TestFrameConfigStoreAndWebPortal(unittest.TestCase):
             self.assertIn("Checking GitHub", msg)
             mock_upd.assert_called_once_with(manual=True)
 
+    def test_mobile_css_prevents_chip_and_grid_bleeding(self):
+        m = re.search(r"<style>(.*?)</style>", WEB_PORTAL_HTML, re.S)
+        self.assertIsNotNone(m)
+        css = m.group(1)
+
+        for decl in re.findall(r"grid-template-columns\s*:\s*([^;]+);", css):
+            stripped = re.sub(
+                r"minmax\(\s*(?:0|min\(\s*\d+(?:px|rem|em|vw|%)\s*,\s*100%\s*\))\s*,\s*1fr\s*\)",
+                "MM_SAFE",
+                decl,
+            )
+            self.assertNotRegex(
+                stripped,
+                r"\b1fr\b",
+                f"Unsafe unclamped 1fr track in grid-template-columns: {decl!r}",
+            )
+
+        required_rules = {
+            r"\.saved-album-pill\s*\{[^}]*max-width:\s*100%[^}]*overflow:\s*hidden": ".saved-album-pill containment",
+            r"\.saved-album-info\s*\{[^}]*min-width:\s*0[^}]*max-width:\s*100%[^}]*overflow:\s*hidden": ".saved-album-info truncation containment",
+            r"\.saved-album-meta\s*\{[^}]*min-width:\s*0[^}]*max-width:\s*100%[^}]*text-overflow:\s*ellipsis": ".saved-album-meta ellipsis containment",
+            r"\.active-albums-bar\s*\{[^}]*max-width:\s*100%": ".active-albums-bar containment",
+            r"\.active-album-chip\s*\{[^}]*max-width:\s*100%[^}]*overflow:\s*hidden": ".active-album-chip containment",
+            r"\.active-album-chip-text\s*\{[^}]*min-width:\s*0[^}]*max-width:\s*100%[^}]*text-overflow:\s*ellipsis": ".active-album-chip-text ellipsis containment",
+            r"#active-album-title-badge\s*\{[^}]*max-width:\s*100%[^}]*overflow:\s*hidden": "#active-album-title-badge containment",
+            r"\.active-badge-text\s*\{[^}]*overflow:\s*hidden[^}]*text-overflow:\s*ellipsis": ".active-badge-text ellipsis containment",
+            r"\.fleet-pill\s*\{[^}]*min-width:\s*0[^}]*max-width:\s*100%": ".fleet-pill containment",
+            r"@media\s*\(\s*max-width:\s*480px\s*\)\s*\{[^}]*\.album-input-row\s*\{\s*flex-direction:\s*column": "@media 480px .album-input-row stack",
+        }
+        for pat, desc in required_rules.items():
+            self.assertRegex(css, pat, f"Missing CSS mobile containment rule: {desc}")
+
+        chip_text_m = re.search(r"\.active-album-chip-text\s*\{([^}]*)\}", css, re.S)
+        self.assertIsNotNone(chip_text_m)
+        self.assertNotRegex(chip_text_m.group(1), r"max-width:\s*\d+px")
+        self.assertIn("active-badge-inner", WEB_PORTAL_HTML)
+        self.assertIn("active-badge-text", WEB_PORTAL_HTML)
+
+    def test_headless_chrome_mobile_layout_has_zero_bleeding(self):
+        import html as html_lib
+        import pathlib
+        import shutil
+        import subprocess
+
+        chrome = None
+        for cand in (
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+            shutil.which("google-chrome"),
+            shutil.which("chromium"),
+            shutil.which("chromium-browser"),
+        ):
+            if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
+                chrome = cand
+                break
+        if not chrome:
+            self.skipTest("Chrome/Chromium binary not available")
+
+        probe = """
+<script>
+window.__runLayoutAudit = function(lang) {
+  document.getElementById('login-view')?.classList.add('hidden');
+  document.getElementById('app-view')?.classList.remove('hidden');
+  if (lang && typeof setLanguage === 'function') setLanguage(lang, true, false);
+  activeTargetEdition = 'baidupan';
+  activeTargetPlatform = 'android_tv';
+  if (typeof updateDynamicFormVisibility === 'function') updateDynamicFormVisibility();
+
+  const fakeSaved = [
+    { id: '1', album: 'https://pan.baidu.com/s/12u0a1hAE2RF2VSrMjsikTw', pwd: 'i5pp', name: 'GooglePhotoSync', edition: 'baidupan' },
+    { id: '2', album: 'https://pan.baidu.com/s/1SuperLongShareTokenWithoutAnySpaces1234567890ABCDEF', pwd: 'ab12', name: 'UltraLongFolderNameWithoutSpaces_2026_FamilyVacationCollection', edition: 'baidupan' },
+    { id: '3', album: 'https://photos.app.goo.gl/XyZ1234567890AbCdEfGhIjKlMnOpQrStUvWx', pwd: '', name: 'Summer Trip 2026', edition: 'gphotos' }
+  ];
+  activeAlbumsSelection = [
+    { album: fakeSaved[0].album, pwd: fakeSaved[0].pwd },
+    { album: fakeSaved[1].album, pwd: fakeSaved[1].pwd }
+  ];
+  activeAlbumTitlesMap = {
+    [fakeSaved[0].album]: 'GooglePhotoSync',
+    [fakeSaved[1].album]: fakeSaved[1].name
+  };
+  if (typeof renderActiveAlbumsBar === 'function') renderActiveAlbumsBar();
+  if (typeof renderSavedAlbums === 'function') {
+    renderSavedAlbums(fakeSaved, fakeSaved[0].album, 'GooglePhotoSync + UltraLongFolderNameWithoutSpaces_2026_FamilyVacationCollection', activeAlbumsSelection, activeAlbumTitlesMap);
+  }
+  if (typeof renderFleetBar === 'function') {
+    renderFleetBar([
+      { id: 'self', is_self: true, device_name: 'livingroom-frame-ultra-long-name', mdns_hostname: 'livingroom-frame-ultra-long-name.local', ip: '192.168.86.101', port: 8080, online: true, edition: 'baidupan', platform: 'android_tv' },
+      { id: 'peer1', is_self: false, device_name: 'kitchen-display-secondary-long-hostname', mdns_hostname: 'kitchen-display-secondary.tail0c75f9.ts.net', ip: '100.74.85.54', port: 8080, online: true, locked: false, edition: 'gphotos', platform: 'linux' }
+    ]);
+  }
+  if (typeof renderStatusSnapshot === 'function') {
+    renderStatusSnapshot({
+      is_night_mode: false, is_paused: false, is_demo_mode: false,
+      album_title: 'GooglePhotoSync + UltraLongFolderNameWithoutSpaces_2026',
+      photo_count: 1234, video_count: 56, landscape_mode: 'collage',
+      slide_duration: 15, night_mode_enabled: true, night_start: '22:00', night_end: '06:00',
+      canvas_w: 1920, canvas_h: 1080, rotation: 0,
+      mdns_hostname: 'livingroom-frame-long.tail0c75f9.ts.net',
+      app_version: '1.0.56', app_version_code: 56,
+      recent_mode_active: true, recent_mode_remaining_sec: 295, recent_mode_count: 25
+    });
+  }
+
+  const reports = {};
+  for (const tab of ['control', 'display', 'system']) {
+    if (tab === 'system' && typeof setManageMode === 'function') setManageMode(true);
+    if (typeof switchPortalTab === 'function') switchPortalTab(tab);
+    const vw = document.documentElement.clientWidth || window.innerWidth;
+    const sw = document.documentElement.scrollWidth;
+    const offenders = [];
+    const panel = document.getElementById('panel-' + tab);
+    if (panel) {
+      for (const card of panel.querySelectorAll('.m3-card')) {
+        const cr = card.getBoundingClientRect();
+        if (cr.width <= 0 || cr.height <= 0) continue;
+        if (cr.right > vw + 1.5) offenders.push({ scope: 'card', id: card.id, right: Math.round(cr.right), vw });
+        for (const el of card.querySelectorAll('*')) {
+          const st = getComputedStyle(el);
+          if (st.display === 'none' || st.visibility === 'hidden' || st.position === 'fixed') continue;
+          if (el.closest('pre.log-box') || el.closest('.heatmap-bars-track') || el.closest('.heatmap-matrix-table')) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) continue;
+          if (r.right > cr.right + 1.5 || r.left < cr.left - 1.5 || r.right > vw + 1.5) {
+            offenders.push({ tag: el.tagName, id: el.id || '', cls: String(el.className || ''), right: Math.round(r.right), cardRight: Math.round(cr.right), vw });
+          }
+        }
+      }
+    }
+    const topBar = document.querySelector('.top-app-bar');
+    if (topBar && topBar.getBoundingClientRect().right > vw + 1.5) {
+      offenders.push({ scope: 'top-app-bar', right: Math.round(topBar.getBoundingClientRect().right), vw });
+    }
+    if (tab === 'display') {
+      for (const sel of ['.saved-album-pill', '.active-album-chip', '#active-album-title-badge', '#btn-add-album']) {
+        const node = document.querySelector(sel);
+        if (!node || node.getBoundingClientRect().width <= 0 || node.getBoundingClientRect().height <= 0) {
+          offenders.push({ missing: sel });
+        }
+      }
+    }
+    reports[tab] = { vw, sw, overflowPx: sw - vw, offenderCount: offenders.length, sample: offenders.slice(0, 5) };
+  }
+  return reports;
+};
+</script>
+"""
+        inner_path = os.path.join(self.tmp_dir.name, "portal_inner.html")
+        harness_path = os.path.join(self.tmp_dir.name, "portal_harness.html")
+        pathlib.Path(inner_path).write_text(WEB_PORTAL_HTML.replace("</body>", probe + "</body>"), encoding="utf-8")
+        harness = f"""<!DOCTYPE html><html><body style="margin:0">
+<iframe id="f320" src="file://{inner_path}" style="width:320px;height:800px;border:0;display:block"></iframe>
+<iframe id="f360" src="file://{inner_path}" style="width:360px;height:800px;border:0;display:block"></iframe>
+<iframe id="f360de" src="file://{inner_path}" style="width:360px;height:800px;border:0;display:block"></iframe>
+<iframe id="f390" src="file://{inner_path}" style="width:390px;height:844px;border:0;display:block"></iframe>
+<iframe id="f485" src="file://{inner_path}" style="width:485px;height:844px;border:0;display:block"></iframe>
+<iframe id="f820" src="file://{inner_path}" style="width:820px;height:900px;border:0;display:block"></iframe>
+<pre id="__out"></pre>
+<script>
+window.addEventListener('load', () => {{
+  const res = {{}};
+  for (const [id, lang] of [['f320','en'],['f360','en'],['f360de','de'],['f390','en'],['f485','en'],['f820','en']]) {{
+    res[id] = document.getElementById(id).contentWindow.__runLayoutAudit(lang);
+  }}
+  document.getElementById('__out').textContent = JSON.stringify(res);
+}});
+</script></body></html>"""
+        pathlib.Path(harness_path).write_text(harness, encoding="utf-8")
+
+        proc = subprocess.run(
+            [
+                chrome,
+                "--headless=new",
+                "--disable-gpu",
+                "--no-sandbox",
+                "--allow-file-access-from-files",
+                "--window-size=1024,960",
+                "--virtual-time-budget=3000",
+                "--dump-dom",
+                f"file://{harness_path}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        out_m = re.search(r'<pre id="__out">(.*?)</pre>', proc.stdout, re.S)
+        self.assertIsNotNone(out_m, proc.stdout[:500])
+        data = json.loads(html_lib.unescape(out_m.group(1)))
+        for vp, tabs in data.items():
+            for tab, rep in tabs.items():
+                self.assertLessEqual(rep["overflowPx"], 0, f"{vp}/{tab} overflow: {rep}")
+                self.assertEqual(rep["offenderCount"], 0, f"{vp}/{tab} bleeding elements: {rep}")
+
 
 if __name__ == "__main__":
     unittest.main()
