@@ -42,6 +42,7 @@ from .web_frame import (
     VALID_WEATHER_UNITS,
     VALID_WEB_FRAME_PROFILES,
     WebFrameController,
+    detect_ip_timezone,
     normalize_overlay_scale,
     normalize_weather_unit,
     normalize_web_frame_profile,
@@ -99,8 +100,15 @@ class SlideshowApp:
             self.args.video_audio = False
         if not hasattr(self.args, "video_volume"):
             self.args.video_volume = 30
+        if not hasattr(self.args, "timezone"):
+            self.args.timezone = "auto"
+        if not hasattr(self.args, "timezone_override"):
+            self.args.timezone_override = False
         if not hasattr(self.args, "albums"):
             self.args.albums = PhotoManager.normalize_gphotos_albums(getattr(self.args, "album", "demo"))
+
+        self._detected_ip_timezone: str = ""
+        self._effective_timezone: str = self._detect_system_timezone()
 
         saved = self.config_store.get_settings()
         if saved:
@@ -116,8 +124,15 @@ class SlideshowApp:
                 self.args.disable_night_mode = not bool(saved["night_mode_enabled"])
             if saved.get("web_frame_port") == 8081:
                 self.args.web_frame_port = DEFAULT_WEB_FRAME_PORT
-            if saved.get("timezone"):
-                self._apply_timezone(str(saved["timezone"]))
+            saved_tz = str(saved.get("timezone", "") or "").strip()
+            has_explicit_override = bool(saved.get("timezone_override", False))
+            if has_explicit_override and saved_tz and saved_tz.lower() != "auto" and self._is_valid_timezone(saved_tz):
+                self.args.timezone = saved_tz
+                self.args.timezone_override = True
+                self._apply_timezone(saved_tz)
+            else:
+                self.args.timezone = "auto"
+                self.args.timezone_override = False
         else:
             self.args.albums = PhotoManager.normalize_gphotos_albums(getattr(self.args, "album", "demo"))
             self.args.album = self.args.albums[0] if self.args.albums else "demo"
@@ -334,10 +349,36 @@ class SlideshowApp:
             return os.path.isfile(os.path.join(zoneinfo_root, s))
         return True
 
+    @classmethod
+    def _detect_system_timezone(cls) -> str:
+        env_tz = (os.environ.get("TZ") or "").strip()
+        if env_tz and cls._is_valid_timezone(env_tz):
+            return env_tz
+        try:
+            if os.path.exists("/etc/timezone"):
+                with open("/etc/timezone", "r", encoding="utf-8") as f:
+                    tz = f.read().strip()
+                    if tz and cls._is_valid_timezone(tz):
+                        return tz
+        except Exception:
+            pass
+        try:
+            if os.path.islink("/etc/localtime"):
+                target = os.path.realpath("/etc/localtime")
+                marker = "/zoneinfo/"
+                if marker in target:
+                    tz = target.split(marker, 1)[1].strip("/")
+                    if tz and cls._is_valid_timezone(tz):
+                        return tz
+        except Exception:
+            pass
+        return "UTC"
+
     def _apply_timezone(self, tz_name: str):
         s = (tz_name or "").strip()
         if not self._is_valid_timezone(s):
             return
+        self._effective_timezone = s
         try:
             os.environ["TZ"] = s
             if hasattr(time, "tzset"):
@@ -356,6 +397,28 @@ class SlideshowApp:
                 except Exception:
                     pass
             threading.Thread(target=_sync_os_tz, name="TimezoneSync", daemon=True).start()
+
+    def _resolve_ip_timezone_async(self) -> None:
+        def _worker():
+            tz = detect_ip_timezone()
+            if tz and self._is_valid_timezone(tz):
+                self._detected_ip_timezone = tz
+                cfg_tz = str(getattr(self.args, "timezone", "auto") or "auto").strip()
+                if cfg_tz.lower() in ("auto", ""):
+                    prev_tz = self._effective_timezone
+                    self._apply_timezone(tz)
+                    if prev_tz != tz:
+                        logger.info("🌍 Auto-detected frame timezone from local IP: %s", tz)
+                    self._last_schedule_check_minute = -1
+                    in_sched_now = self.is_within_night_schedule()
+                    self._last_scheduled_state = in_sched_now
+                    if (not self.night_mode_enabled or not in_sched_now) and self.is_night_mode:
+                        self.is_night_mode = False
+                        self.last_slide_switch = time.time()
+                        self.full_redraw_needed = True
+                        logger.info("☀️ Woke display after IP timezone update (%s).", tz)
+
+        threading.Thread(target=_worker, name="IpTimezoneDetectThread", daemon=True).start()
 
     @staticmethod
     def _parse_time_str(time_str: str, default_h: int, default_m: int) -> datetime.time:
@@ -1937,6 +2000,9 @@ class SlideshowApp:
             "video_volume": int(self.video_volume),
             "night_start": self.args.night_start,
             "night_end": self.args.night_end,
+            "timezone": str(getattr(self.args, "timezone", "auto") or "auto"),
+            "effective_timezone": str(getattr(self, "_effective_timezone", "") or self._detect_system_timezone()),
+            "detected_timezone": str(getattr(self, "_detected_ip_timezone", "") or ""),
             "canvas_w": self.canvas_w,
             "canvas_h": self.canvas_h,
             "rotation": self.rotation,
@@ -1983,6 +2049,9 @@ class SlideshowApp:
             "night_mode_enabled": self.night_mode_enabled,
             "night_start": self.args.night_start,
             "night_end": self.args.night_end,
+            "timezone": str(getattr(self.args, "timezone", "auto") or "auto"),
+            "effective_timezone": str(getattr(self, "_effective_timezone", "") or self._detect_system_timezone()),
+            "detected_timezone": str(getattr(self, "_detected_ip_timezone", "") or ""),
             "web_frame_enabled": bool(wf_status.get("web_frame_enabled", getattr(self.args, "web_frame_enabled", False))),
             "web_frame_port": int(wf_status.get("web_frame_port", getattr(self.args, "web_frame_port", DEFAULT_WEB_FRAME_PORT))),
             "web_frame_profile": str(wf_status.get("web_frame_profile", getattr(self.args, "web_frame_profile", "auto"))),
@@ -2068,8 +2137,14 @@ class SlideshowApp:
             clean["night_start"] = str(data["night_start"]).strip()
         if "night_end" in data and str(data["night_end"]).strip():
             clean["night_end"] = str(data["night_end"]).strip()
-        if "timezone" in data and self._is_valid_timezone(str(data["timezone"]).strip()):
-            clean["timezone"] = str(data["timezone"]).strip()
+        if "timezone" in data:
+            raw_tz = str(data["timezone"] or "").strip()
+            if raw_tz.lower() in ("auto", ""):
+                clean["timezone"] = "auto"
+                clean["timezone_override"] = False
+            elif self._is_valid_timezone(raw_tz):
+                clean["timezone"] = raw_tz
+                clean["timezone_override"] = True
         if "web_frame_enabled" in data:
             clean["web_frame_enabled"] = bool(data["web_frame_enabled"])
         if "web_frame_profile" in data:
@@ -2289,7 +2364,15 @@ class SlideshowApp:
                 if not self.video_audio or self.video_volume <= 0:
                     self._stop_video_audio_proc()
                 if "timezone" in payload and payload["timezone"]:
-                    self._apply_timezone(str(payload["timezone"]))
+                    tz_val = str(payload["timezone"]).strip()
+                    if tz_val.lower() == "auto":
+                        if getattr(self, "_detected_ip_timezone", "") and self._is_valid_timezone(self._detected_ip_timezone):
+                            self._apply_timezone(self._detected_ip_timezone)
+                        else:
+                            self._resolve_ip_timezone_async()
+                    else:
+                        self._apply_timezone(tz_val)
+                    self._last_schedule_check_minute = -1
                 if "night_mode_enabled" in payload:
                     self.night_mode_enabled = bool(payload["night_mode_enabled"])
                 self.night_start_time = self._parse_time_str(self.args.night_start, 22, 0)
@@ -2383,6 +2466,7 @@ class SlideshowApp:
         self.full_redraw_needed = True
         self.render_frame()
         splash_shown_at = time.time()
+        self._resolve_ip_timezone_async()
         self._start_wifi_keepalive_daemon()
         self._start_auto_update_daemon()
         if getattr(self.args, "web_port", 8080) > 0:

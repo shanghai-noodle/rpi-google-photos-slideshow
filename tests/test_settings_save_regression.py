@@ -183,6 +183,42 @@ class TestSaveSettingsRegression(unittest.TestCase):
         self.assertIn("TestAlbum12345", saved.get("album", ""))
         if os.path.isfile("/usr/share/zoneinfo/America/Los_Angeles"):
             self.assertEqual(saved.get("timezone"), "America/Los_Angeles")
+            self.assertTrue(saved.get("timezone_override"))
+
+    def test_auto_ip_timezone_detection_and_legacy_migration(self):
+        # 1. Legacy saved config without timezone_override=True migrates to "auto"
+        legacy_store = FrameConfigStore(path=os.path.join(self.tmp_dir.name, "legacy_cfg.json"))
+        legacy_store.save_settings({"timezone": "America/Los_Angeles", "night_start": "20:00", "night_end": "06:00"})
+        legacy_app = SlideshowApp(
+            parse_args([]), hw_profile=HARDWARE_PROFILES["standard"], config_store=legacy_store
+        )
+        self.assertEqual(legacy_app.args.timezone, "auto")
+        self.assertFalse(legacy_app.args.timezone_override)
+
+        # 2. Saving "auto" sets timezone="auto" and timezone_override=False
+        payload_auto = dict(self.BROWSER_PAYLOAD, timezone="auto")
+        code, res, _ = self._request("/api/settings", "POST", payload_auto, self.cookie)
+        self.assertEqual(code, 200, res)
+        saved = self.store.get_settings()
+        self.assertEqual(saved.get("timezone"), "auto")
+        self.assertFalse(saved.get("timezone_override"))
+
+        # 3. IP timezone detection applies detected timezone when mode is "auto"
+        self.app.args.timezone = "auto"
+        self.app.is_night_mode = True
+        self.app.night_mode_enabled = True
+        self.app.night_start_time = self.app._parse_time_str("20:00", 20, 0)
+        self.app.night_end_time = self.app._parse_time_str("06:00", 6, 0)
+        with mock.patch("photoframe.app.detect_ip_timezone", return_value="Asia/Shanghai"):
+            with mock.patch.object(self.app, "is_within_night_schedule", return_value=False):
+                self.app._resolve_ip_timezone_async()
+                for _ in range(30):
+                    if self.app._detected_ip_timezone == "Asia/Shanghai":
+                        break
+                    import time
+                    time.sleep(0.02)
+        self.assertEqual(self.app._detected_ip_timezone, "Asia/Shanghai")
+        self.assertFalse(self.app.is_night_mode)
 
     def test_invalid_timezone_is_ignored_not_fatal(self):
         payload = dict(self.BROWSER_PAYLOAD, timezone="Not/A_Real_Zone")

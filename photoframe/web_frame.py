@@ -389,7 +389,7 @@ def match_china_city(query: str) -> Optional[Tuple[str, str, str, str, str]]:
 
 
 def _detect_ip_location() -> Optional[Dict[str, Any]]:
-    """Detects approximate `(city, countryCode, regionName, lat, lon)` from public IP (cached 1h)."""
+    """Detects approximate `(city, countryCode, regionName, lat, lon, timezone)` from public IP (cached 1h)."""
     now = time.time()
     if _IP_GEO_CACHE["data"] is not None and (now - _IP_GEO_CACHE["ts"]) < _IP_GEO_TTL:
         return _IP_GEO_CACHE["data"]
@@ -398,18 +398,23 @@ def _detect_ip_location() -> Optional[Dict[str, Any]]:
     # 1. Try ip-api.com (fast JSON)
     try:
         req = urllib.request.Request(
-            "http://ip-api.com/json/?fields=status,countryCode,regionName,city,lat,lon",
+            "http://ip-api.com/json/?fields=status,countryCode,regionName,city,lat,lon,timezone",
             headers={"User-Agent": "Mozilla/5.0 (PhotoFrame/1.0)"},
         )
         with urllib.request.urlopen(req, timeout=3.5) as r:
             d = json.loads(r.read().decode("utf-8"))
-            if d.get("status") == "success" and d.get("city"):
+            if d.get("status") == "success" and (d.get("city") or d.get("timezone")):
+                country = str(d.get("countryCode", "")).strip().upper()
+                tz = str(d.get("timezone", "")).strip()
+                if not tz and country == "CN":
+                    tz = "Asia/Shanghai"
                 res = {
                     "city": str(d.get("city", "")).strip(),
                     "region": str(d.get("regionName", "")).strip(),
-                    "country": str(d.get("countryCode", "")).strip().upper(),
+                    "country": country,
                     "lat": float(d.get("lat", 0.0)),
                     "lon": float(d.get("lon", 0.0)),
+                    "timezone": tz,
                 }
                 _IP_GEO_CACHE["data"] = res
                 _IP_GEO_CACHE["ts"] = now
@@ -425,13 +430,50 @@ def _detect_ip_location() -> Optional[Dict[str, Any]]:
         )
         with urllib.request.urlopen(req, context=ctx, timeout=3.5) as r:
             d = json.loads(r.read().decode("utf-8"))
-            if d.get("success") is not False and d.get("city"):
+            if d.get("success") is not False and (d.get("city") or d.get("timezone")):
+                country = str(d.get("country_code", "")).strip().upper()
+                tz_obj = d.get("timezone")
+                tz = ""
+                if isinstance(tz_obj, dict):
+                    tz = str(tz_obj.get("id", "")).strip()
+                elif isinstance(tz_obj, str):
+                    tz = tz_obj.strip()
+                if not tz and country == "CN":
+                    tz = "Asia/Shanghai"
                 res = {
                     "city": str(d.get("city", "")).strip(),
                     "region": str(d.get("region", "")).strip(),
-                    "country": str(d.get("country_code", "")).strip().upper(),
+                    "country": country,
                     "lat": float(d.get("latitude", 0.0)),
                     "lon": float(d.get("longitude", 0.0)),
+                    "timezone": tz,
+                }
+                _IP_GEO_CACHE["data"] = res
+                _IP_GEO_CACHE["ts"] = now
+                return res
+    except Exception:
+        pass
+
+    # 3. Domestic China fallback: pconline IP lookup
+    try:
+        req = urllib.request.Request(
+            "https://whois.pconline.com.cn/ipJson.jsp?json=true",
+            headers={"User-Agent": "Mozilla/5.0 (PhotoFrame/1.0)"},
+        )
+        with urllib.request.urlopen(req, context=ctx, timeout=3.5) as r:
+            raw_bytes = r.read()
+            text = raw_bytes.decode("gbk", errors="replace")
+            d = json.loads(text.strip())
+            pro = str(d.get("pro", "")).strip()
+            city = str(d.get("city", "")).strip()
+            if pro or city:
+                res = {
+                    "city": city or pro,
+                    "region": pro,
+                    "country": "CN",
+                    "lat": 31.2304,
+                    "lon": 121.4737,
+                    "timezone": "Asia/Shanghai",
                 }
                 _IP_GEO_CACHE["data"] = res
                 _IP_GEO_CACHE["ts"] = now
@@ -440,6 +482,18 @@ def _detect_ip_location() -> Optional[Dict[str, Any]]:
         pass
 
     return None
+
+
+def detect_ip_timezone() -> str:
+    """Returns the frame's IANA timezone detected via IP geolocation, or '' if unavailable."""
+    loc = _detect_ip_location()
+    if loc and isinstance(loc, dict):
+        tz = str(loc.get("timezone", "") or "").strip()
+        if tz:
+            return tz
+        if str(loc.get("country", "")).upper() == "CN":
+            return "Asia/Shanghai"
+    return ""
 
 
 def _fetch_china_weather_endpoints(

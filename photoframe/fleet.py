@@ -63,7 +63,6 @@ SHARED_SETTINGS_KEYS = (
     "night_mode_enabled",
     "night_start",
     "night_end",
-    "timezone",
     "web_frame_enabled",
     "web_frame_profile",
     "web_frame_port",

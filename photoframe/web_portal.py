@@ -1446,6 +1446,29 @@ WEB_PORTAL_HTML = """<!DOCTYPE html>
                 <label for="cfg-night-end" data-i18n="lbl_night_end">Night Mode End (Wake)</label>
                 <input type="time" id="cfg-night-end" value="06:00" required>
               </div>
+
+              <div class="form-group full" id="group-timezone">
+                <label for="cfg-timezone" data-i18n="lbl_timezone">Frame Timezone (Night Schedule &amp; Clock)</label>
+                <select id="cfg-timezone">
+                  <option value="auto" id="opt-tz-auto" data-i18n="opt_tz_auto">Auto — Detect from Frame IP Location</option>
+                  <option value="Asia/Shanghai">Asia/Shanghai (China Standard Time, UTC+8)</option>
+                  <option value="America/Los_Angeles">America/Los_Angeles (US Pacific Time)</option>
+                  <option value="America/Denver">America/Denver (US Mountain Time)</option>
+                  <option value="America/Chicago">America/Chicago (US Central Time)</option>
+                  <option value="America/New_York">America/New_York (US Eastern Time)</option>
+                  <option value="Asia/Tokyo">Asia/Tokyo (Japan Standard Time, UTC+9)</option>
+                  <option value="Asia/Seoul">Asia/Seoul (Korea Standard Time, UTC+9)</option>
+                  <option value="Asia/Hong_Kong">Asia/Hong_Kong (Hong Kong Time, UTC+8)</option>
+                  <option value="Asia/Taipei">Asia/Taipei (Taipei Time, UTC+8)</option>
+                  <option value="Asia/Singapore">Asia/Singapore (Singapore Time, UTC+8)</option>
+                  <option value="Europe/London">Europe/London (UK Time)</option>
+                  <option value="Europe/Berlin">Europe/Berlin (Central European Time)</option>
+                  <option value="Europe/Madrid">Europe/Madrid (Central European Time)</option>
+                  <option value="Europe/Paris">Europe/Paris (Central European Time)</option>
+                  <option value="Australia/Sydney">Australia/Sydney (Australian Eastern Time)</option>
+                  <option value="UTC">UTC (Coordinated Universal Time)</option>
+                </select>
+              </div>
             </div>
 
             <details id="advanced-settings-disclosure" class="m3-disclosure">
@@ -1900,6 +1923,9 @@ const I18N = {
     lbl_night_enabled: "Enable Scheduled Night Mode",
     lbl_night_start: "Night Mode Start (Sleep)",
     lbl_night_end: "Night Mode End (Wake)",
+    lbl_timezone: "Frame Timezone (Night Schedule & Clock)",
+    opt_tz_auto: "Auto — Detect from Frame IP Location",
+    opt_tz_auto_detected: "Auto — Frame IP Location ({tz})",
     btn_save_settings: "Save & Apply Settings",
     btn_saving_settings: "Saving & Applying...",
     btn_saved_settings: "Saved & Applied!",
@@ -2113,6 +2139,9 @@ const I18N = {
     lbl_night_enabled: "启用定时夜间休眠模式",
     lbl_night_start: "夜间休眠开始时间",
     lbl_night_end: "早晨自动唤醒时间",
+    lbl_timezone: "相框所在时区（夜间计划与时钟）",
+    opt_tz_auto: "自动 — 根据相框本地 IP 识别时区",
+    opt_tz_auto_detected: "自动 — 相框 IP 所在时区 ({tz})",
     btn_save_settings: "保存并立即应用设置",
     btn_saving_settings: "正在保存并应用...",
     btn_saved_settings: "已保存并生效！",
@@ -2326,6 +2355,9 @@ const I18N = {
     lbl_night_enabled: "スケジュールされたナイトモードを有効化",
     lbl_night_start: "ナイトモード開始（スリープ）",
     lbl_night_end: "ナイトモード終了（ウェイク）",
+    lbl_timezone: "フレームのタイムゾーン（ナイトモード予定・時計）",
+    opt_tz_auto: "自動 — フレームのIP位置情報から判別",
+    opt_tz_auto_detected: "自動 — フレームのIP位置情報 ({tz})",
     btn_save_settings: "設定を保存して適用",
     btn_saving_settings: "保存して適用中...",
     btn_saved_settings: "保存・適用完了！",
@@ -2539,6 +2571,9 @@ const I18N = {
     lbl_night_enabled: "예약된 야간 절전 모드 사용",
     lbl_night_start: "야간 모드 시작 (절전)",
     lbl_night_end: "야간 모드 종료 (기상)",
+    lbl_timezone: "액자 시간대 (야간 모드 일정 및 시계)",
+    opt_tz_auto: "자동 — 액자 IP 위치 기반으로 시간대 감지",
+    opt_tz_auto_detected: "자동 — 액자 IP 위치 시간대 ({tz})",
     btn_save_settings: "설정 저장 및 즉시 적용",
     btn_saving_settings: "저장 및 적용 중...",
     btn_saved_settings: "저장 및 적용 완료!",
@@ -2752,6 +2787,9 @@ const I18N = {
     lbl_night_enabled: "Activar Modo Nocturno Programado",
     lbl_night_start: "Inicio del Modo Nocturno (Dormir)",
     lbl_night_end: "Fin del Modo Nocturno (Despertar)",
+    lbl_timezone: "Zona Horaria del Marco (Horario Nocturno y Reloj)",
+    opt_tz_auto: "Auto — Detectar por Ubicación IP del Marco",
+    opt_tz_auto_detected: "Auto — Ubicación IP del Marco ({tz})",
     btn_save_settings: "Guardar y Aplicar Configuración",
     btn_saving_settings: "Guardando y Aplicando...",
     btn_saved_settings: "¡Guardado y Aplicado!",
@@ -2965,6 +3003,9 @@ const I18N = {
     lbl_night_enabled: "Geplanten Nachtmodus aktivieren",
     lbl_night_start: "Nachtmodus Start (Ruhemodus)",
     lbl_night_end: "Nachtmodus Ende (Aufwachen)",
+    lbl_timezone: "Zeitzone des Rahmens (Nachtmodus-Zeitplan & Uhr)",
+    opt_tz_auto: "Auto — Über Rahmen-IP-Standort erkennen",
+    opt_tz_auto_detected: "Auto — Rahmen-IP-Standort ({tz})",
     btn_save_settings: "Einstellungen speichern & anwenden",
     btn_saving_settings: "Speichern & Anwenden...",
     btn_saved_settings: "Gespeichert & Angewendet!",
@@ -3491,6 +3532,32 @@ function syncNightFieldsVisibility() {
     const el = document.getElementById(id);
     if (el) el.style.opacity = enabled ? '1' : '0.55';
   });
+}
+
+function updateTimezoneAutoLabel(detectedTz, effectiveTz) {
+  const autoOpt = document.getElementById('opt-tz-auto');
+  if (!autoOpt) return;
+  const tzHint = (detectedTz && detectedTz !== 'auto')
+    ? detectedTz
+    : ((effectiveTz && effectiveTz !== 'auto') ? effectiveTz : '');
+  if (tzHint) {
+    autoOpt.textContent = t('opt_tz_auto_detected', {tz: tzHint});
+  } else {
+    autoOpt.textContent = t('opt_tz_auto');
+  }
+}
+
+function ensureTimezoneOptionExists(tzVal) {
+  if (!tzVal || tzVal === 'auto') return;
+  const sel = document.getElementById('cfg-timezone');
+  if (!sel) return;
+  const exists = Array.from(sel.options).some(o => o.value === tzVal);
+  if (!exists) {
+    const opt = document.createElement('option');
+    opt.value = tzVal;
+    opt.textContent = tzVal;
+    sel.appendChild(opt);
+  }
 }
 
 function syncVideoVolumeLabel(val) {
@@ -4130,6 +4197,11 @@ function updateDynamicFormVisibility() {
   const rotInput = document.getElementById('cfg-rotate');
   if (rotInput) rotInput.disabled = isAll;
 
+  const tzGroup = document.getElementById('group-timezone');
+  if (tzGroup) tzGroup.classList.toggle('hidden', isAll);
+  const tzInput = document.getElementById('cfg-timezone');
+  if (tzInput) tzInput.disabled = isAll;
+
   const apkCard = document.getElementById('card-apk-update');
   if (apkCard) apkCard.classList.toggle('hidden', false);
   const upUrlInput = document.getElementById('cfg-update-url');
@@ -4255,6 +4327,13 @@ function applySettingsToForm(cfg) {
   const nightEndEl = document.getElementById('cfg-night-end');
   if (nightEndEl) nightEndEl.value = cfg.night_end || '06:00';
   syncNightFieldsVisibility();
+  updateTimezoneAutoLabel(cfg.detected_timezone || '', cfg.effective_timezone || '');
+  const tzEl = document.getElementById('cfg-timezone');
+  if (tzEl) {
+    const tzVal = (cfg.timezone && String(cfg.timezone).trim()) ? String(cfg.timezone).trim() : 'auto';
+    ensureTimezoneOptionExists(tzVal);
+    tzEl.value = tzVal;
+  }
   const upUrlEl = document.getElementById('cfg-update-url');
   if (upUrlEl) upUrlEl.value = cfg.update_url || '';
   const wfProfEl = document.getElementById('cfg-webframe-profile');
@@ -4325,6 +4404,13 @@ function selectFleetTarget(target) {
       const nightEndEl = document.getElementById('cfg-night-end');
       if (nightEndEl && node.night_end) nightEndEl.value = node.night_end;
       syncNightFieldsVisibility();
+      updateTimezoneAutoLabel(node.detected_timezone || '', node.effective_timezone || '');
+      const tzEl = document.getElementById('cfg-timezone');
+      if (tzEl) {
+        const tzVal = (node.timezone && String(node.timezone).trim()) ? String(node.timezone).trim() : 'auto';
+        ensureTimezoneOptionExists(tzVal);
+        tzEl.value = tzVal;
+      }
       const wfProfEl = document.getElementById('cfg-webframe-profile');
       if (wfProfEl && node.web_frame_profile) wfProfEl.value = node.web_frame_profile;
       const vidAudioEl = document.getElementById('cfg-video-audio');
@@ -4431,7 +4517,10 @@ function renderStatusSnapshot(st) {
     videos: st.video_count
   });
   document.getElementById('stat-layout').textContent = `${st.landscape_mode} (${st.slide_duration}s)`;
-  document.getElementById('stat-night').textContent = st.night_mode_enabled ? `${st.night_start} – ${st.night_end}` : t('stat_night_disabled');
+  const effTz = st.effective_timezone || st.detected_timezone || '';
+  const tzSuffix = effTz ? ` (${effTz})` : '';
+  document.getElementById('stat-night').textContent = st.night_mode_enabled ? `${st.night_start} – ${st.night_end}${tzSuffix}` : t('stat_night_disabled');
+  updateTimezoneAutoLabel(st.detected_timezone || '', st.effective_timezone || '');
   document.getElementById('stat-display').textContent = `${st.canvas_w}×${st.canvas_h} @ ${st.rotation}°`;
 
   const hdrHostBadge = document.getElementById('header-host-badge');
@@ -5319,13 +5408,13 @@ async function saveSettings(e) {
     night_mode_enabled: document.getElementById('cfg-night-enabled').checked,
     night_start: document.getElementById('cfg-night-start').value,
     night_end: document.getElementById('cfg-night-end').value,
-    timezone: (typeof Intl !== 'undefined' && Intl.DateTimeFormat ? (Intl.DateTimeFormat().resolvedOptions().timeZone || '') : ''),
     web_frame_profile: document.getElementById('cfg-webframe-profile')?.value || 'auto',
     weather_city: (document.getElementById('cfg-weather-city')?.value || '').trim(),
     weather_unit: document.getElementById('cfg-weather-unit')?.value || 'auto',
     vpn_only_admin: Boolean(document.getElementById('cfg-vpn-only-admin')?.checked),
   };
   if (!isAll) {
+    payload.timezone = document.getElementById('cfg-timezone')?.value || 'auto';
     const albumEl = document.getElementById('cfg-album');
     const pwdEl = document.getElementById('cfg-pwd');
     const rawAlbumInput = albumEl ? albumEl.value.trim() : '';
