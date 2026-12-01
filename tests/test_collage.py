@@ -329,6 +329,11 @@ class TestPhotoWallLayout(unittest.TestCase):
         self.assertEqual(d_sec[1], "2019")
         self.assertIn("JUN", d_sec[0])
 
+        def _mk_test_img(w: int, h: int, color=(60, 100, 145)):
+            if PIL_AVAILABLE and Image is not None:
+                return Image.new("RGB", (w, h), color)
+            return FakeImage(w, h)
+
         # Landscape & portrait screens both compose photo-wall (never randomly bypass to single)
         for sw, sh in ((1920, 1080), (1080, 1920)):
             pm = PhotoManager(sw, sh, album_url="demo", landscape_mode="photo-wall", auto_refresh=False)
@@ -336,7 +341,7 @@ class TestPhotoWallLayout(unittest.TestCase):
             pm._item_added_ts = {f"https://lh3.googleusercontent.com/img{i}": 1528833600000 for i in range(6)}
 
             def fake_download(url):
-                im = FakeImage(900, 1200) if "1" in url or "3" in url else FakeImage(1200, 900)
+                im = _mk_test_img(900, 1200) if "1" in url or "3" in url else _mk_test_img(1200, 900)
                 im._source_url = url
                 mp4 = "/dev/shm/v.mp4" if "2" in url else None
                 return (im, mp4)
@@ -345,14 +350,18 @@ class TestPhotoWallLayout(unittest.TestCase):
             for _ in range(3):
                 canvas, vids = pm._build_next_slide()
                 self.assertIsNotNone(canvas)
-                self.assertEqual((canvas.width, canvas.height), (sw, sh))
+                if PIL_AVAILABLE and Image is not None:
+                    self.assertEqual((canvas.width, canvas.height), (sw, sh))
+                else:
+                    self.assertLessEqual(canvas.width, sw)
+                    self.assertLessEqual(canvas.height, sh)
                 for v in vids:
                     self.assertEqual(v["inset"], 0)
 
-        # Single-photo album should yield 1 print card cleanly (not duplicate same photo 3x)
+        # When only 1 photo is shown in Photo Wall, it should render full screen without Polaroid frames
         pm1 = PhotoManager(1920, 1080, album_url="demo", landscape_mode="photo-wall", auto_refresh=False)
         pm1.photo_sources = ["https://lh3.googleusercontent.com/onlyone=w1920-h1080"]
-        only_img = FakeImage(1200, 900)
+        only_img = _mk_test_img(1200, 900)
         only_img._source_url = pm1.photo_sources[0]
         pm1._download_media_item = lambda _u: (only_img, None)
         called_counts = []
@@ -361,8 +370,38 @@ class TestPhotoWallLayout(unittest.TestCase):
             called_counts.append(len(items_with_dates))
             return orig_render(items_with_dates, w, h, *args, **kwargs)
         pm1._render_photo_wall_slide = spy_render
-        pm1._compose_photo_wall(first_item=(only_img, None))
-        self.assertEqual(called_counts, [1])
+        single_canvas, _ = pm1._compose_photo_wall(first_item=(only_img, None))
+        self.assertIsNotNone(single_canvas)
+        if PIL_AVAILABLE and Image is not None:
+            self.assertEqual((single_canvas.width, single_canvas.height), (1920, 1080))
+        self.assertEqual(called_counts, [])
+        self.assertIsNone(pm1.consume_photo_wall_anim())
+
+        # Multi-photo album rolling 1 also uses full-screen unframed mode; rolling 2 uses framed Photo Wall
+        pm2 = PhotoManager(1920, 1080, album_url="demo", landscape_mode="photo-wall", auto_refresh=False)
+        pm2.photo_sources = [
+            "https://lh3.googleusercontent.com/m1=w1920-h1080",
+            "https://lh3.googleusercontent.com/m2=w1920-h1080",
+            "https://lh3.googleusercontent.com/m3=w1920-h1080",
+        ]
+        def fake_dl_m(u):
+            im = _mk_test_img(1200, 900)
+            im._source_url = u
+            return (im, None)
+        pm2._download_media_item = fake_dl_m
+        multi_counts = []
+        def spy_multi(items_with_dates, w, h, *args, **kwargs):
+            multi_counts.append(len(items_with_dates))
+            return orig_render(items_with_dates, w, h, *args, **kwargs)
+        pm2._render_photo_wall_slide = spy_multi
+        with unittest.mock.patch.object(pm2, "pick_photo_wall_count", return_value=1):
+            c1, _ = pm2._compose_photo_wall(first_item=(only_img, None))
+            self.assertIsNotNone(c1)
+        self.assertEqual(multi_counts, [])
+        with unittest.mock.patch.object(pm2, "pick_photo_wall_count", return_value=2):
+            c2, _ = pm2._compose_photo_wall(first_item=(only_img, None))
+            self.assertIsNotNone(c2)
+        self.assertEqual(multi_counts, [2])
 
     def test_photo_wall_speed_damper_tilts_and_localized_dates(self):
         # 1. Speed damper curve: f(0)=0, f(1)=1, clamped, monotonic, strictly decelerating
@@ -486,19 +525,8 @@ class TestPhotoWallLayout(unittest.TestCase):
             self.assertGreater(sum(bg_pat.getpixel((8, 8))[:3]) / 3.0, 195)
             self.assertGreater(sum(bg_pat.getpixel((630, 8))[:3]) / 3.0, 195)
 
-    def test_photo_wall_count_distribution_and_characters_addon(self):
+    def test_photo_wall_count_distribution(self):
         import random as _rnd
-        from photoframe.characters import (
-            CHARACTER_ANIM_VALID_STYLES,
-            build_slide_character_bundle,
-            compute_grid_traveler_state,
-            compute_photo_wall_traveler_state,
-            detect_head_focus,
-            make_head_sticker,
-            normalize_character_anim_styles,
-            render_character_sprite,
-            stamp_static_character_on_pil,
-        )
 
         rng = _rnd.Random(42)
         for _ in range(30):
@@ -509,65 +537,6 @@ class TestPhotoWallLayout(unittest.TestCase):
         self.assertTrue(48 <= counts3.count(1) <= 115, f"unexpected count(1)={counts3.count(1)}")
         self.assertTrue(100 <= counts3.count(2) <= 185, f"unexpected count(2)={counts3.count(2)}")
         self.assertTrue(135 <= counts3.count(3) <= 225, f"unexpected count(3)={counts3.count(3)}")
-
-        self.assertEqual(normalize_character_anim_styles(None), list(CHARACTER_ANIM_VALID_STYLES))
-        self.assertEqual(normalize_character_anim_styles([]), ["chibi"])
-        self.assertEqual(normalize_character_anim_styles(["invalid"]), ["chibi"])
-        self.assertEqual(normalize_character_anim_styles(["party", "doodle", "party", "bogus"]), ["doodle", "party"])
-
-        if not PIL_AVAILABLE or Image is None:
-            return
-        from PIL import ImageDraw as _IDraw
-
-        portrait = Image.new("RGB", (600, 800), (190, 210, 230))
-        d = _IDraw.Draw(portrait)
-        d.ellipse((190, 140, 410, 360), fill=(235, 195, 165), outline=(60, 45, 35), width=6)
-        d.ellipse((245, 215, 275, 245), fill=(40, 40, 45))
-        d.ellipse((325, 215, 355, 245), fill=(40, 40, 45))
-        cx_f, cy_f, r_f = detect_head_focus(portrait)
-        self.assertTrue(0.20 <= cx_f <= 0.80)
-        self.assertTrue(0.16 <= cy_f <= 0.60)
-        self.assertGreater(r_f, 0.15)
-
-        sticker = make_head_sticker(portrait, 72)
-        self.assertIsNotNone(sticker)
-        self.assertEqual(sticker.mode, "RGBA")
-        self.assertEqual(sticker.size[0], sticker.size[1])
-
-        for style in CHARACTER_ANIM_VALID_STYLES:
-            sp, anchor = render_character_sprite(sticker, height_px=140, walk_phase=1.2, wave_amount=0.8, style=style)
-            self.assertIsNotNone(sp, f"style={style}")
-            self.assertEqual(sp.mode, "RGBA")
-            self.assertGreater(sp.getbbox()[2] - sp.getbbox()[0], 20)
-            self.assertGreater(anchor[0], 0)
-
-        ca = {"card": (120, 160, 420, 560)}
-        cb = {"card": (620, 190, 420, 560)}
-        self.assertEqual(compute_photo_wall_traveler_state(ca, cb, 0.10, 140)[5], -1)
-        self.assertEqual(compute_photo_wall_traveler_state(ca, cb, 0.50, 140)[5], 1)
-        self.assertEqual(compute_photo_wall_traveler_state(ca, cb, 0.90, 140)[5], -2)
-
-        ga, gb = (40, 60, 900, 960), (960, 60, 920, 460)
-        self.assertEqual(compute_grid_traveler_state(ga, gb, 0.10, 140, 1920, 1080)[5], -1)
-        self.assertEqual(compute_grid_traveler_state(ga, gb, 0.50, 140, 1920, 1080)[5], 1)
-        self.assertEqual(compute_grid_traveler_state(ga, gb, 0.90, 140, 1920, 1080)[5], -2)
-
-        bundle = build_slide_character_bundle(
-            "grid", [ga, gb, (960, 540, 920, 480)], [portrait, portrait, portrait],
-            ["doodle", "hero"], 1920, 1080, exclude_indices=[1], seed=9,
-        )
-        self.assertIsNotNone(bundle)
-        self.assertNotIn(1, (bundle["traveler"]["from_idx"], bundle["traveler"]["to_idx"]))
-        self.assertIsNone(
-            build_slide_character_bundle("grid", [ga], [portrait], ["chibi"], 1920, 1080, exclude_indices=[0])
-        )
-
-        grid_img = Image.new("RGB", (1920, 1080), (24, 28, 36))
-        stamped = stamp_static_character_on_pil(
-            grid_img.copy(), "grid", [ga, gb], [portrait, portrait], ["astronaut", "party"], seed=5
-        )
-        self.assertEqual(stamped.size, (1920, 1080))
-        self.assertNotEqual(stamped.tobytes(), grid_img.tobytes())
 
 
 if __name__ == "__main__":

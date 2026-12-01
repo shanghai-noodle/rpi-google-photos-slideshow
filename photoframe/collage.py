@@ -34,11 +34,6 @@ except ImportError:
     Image = ImageDraw = ImageEnhance = ImageFilter = ImageFont = ImageOps = None
     PIL_AVAILABLE = False
 
-from .characters import (
-    CHARACTER_ANIM_VALID_STYLES,
-    build_slide_character_bundle,
-    normalize_character_anim_styles,
-)
 from .gphotos import GooglePhotosMixin
 from .hardware import DEFAULT_RAM_CACHE, HARDWARE_PROFILES, logger
 
@@ -115,8 +110,6 @@ class PhotoManager(GooglePhotosMixin):
         on_album_connected: Optional[Any] = None,
         album_urls: Optional[List[str]] = None,
         language: str = "en",
-        character_anim_enabled: bool = False,
-        character_anim_styles: Optional[List[str]] = None,
     ):
         self.target_w = target_w
         self.target_h = target_h
@@ -140,8 +133,6 @@ class PhotoManager(GooglePhotosMixin):
         self.photo_fit = photo_fit
         self.landscape_mode = landscape_mode
         self.language = str(language or "en").strip().lower() or "en"
-        self.character_anim_enabled = bool(character_anim_enabled)
-        self.character_anim_styles: List[str] = normalize_character_anim_styles(character_anim_styles)
         self.video_mode = video_mode if shutil.which("ffmpeg") else ("skip" if video_mode == "play" else video_mode)
         self.max_video_seconds = max(3.0, float(max_video_seconds))
         self._resync_interval = max(0.0, resync_hours * 3600.0)
@@ -184,13 +175,10 @@ class PhotoManager(GooglePhotosMixin):
         self.current_surface: Optional[Any] = None
         self.current_video_list: List[Dict[str, Any]] = []
         self.current_photo_wall_anim: Optional[Dict[str, Any]] = None
-        self.current_char_anim: Optional[Dict[str, Any]] = None
         self.prefetched_surface: Optional[Any] = None
         self.prefetched_video_list: List[Dict[str, Any]] = []
         self.prefetched_photo_wall_anim: Optional[Dict[str, Any]] = None
-        self.prefetched_char_anim: Optional[Dict[str, Any]] = None
         self._last_built_photo_wall_anim: Optional[Dict[str, Any]] = None
-        self._last_built_char_anim: Optional[Dict[str, Any]] = None
         self._photo_wall_tilt_seq: int = 0
         self._is_prefetching = False
         self._prefetch_lock = threading.Lock()
@@ -926,18 +914,6 @@ class PhotoManager(GooglePhotosMixin):
             logger.info("Rendering %s layout (%d tiles, video in tile %s).", style, len(cells), vid_slots)
         else:
             logger.info("Rendering %s layout with %d tiles.", style, len(cells))
-
-        if self.character_anim_enabled:
-            excluded_vids = [idx for idx, it in enumerate(group) if it[1] is not None]
-            self._last_built_char_anim = build_slide_character_bundle(
-                mode="grid",
-                rects=cells,
-                images=[it[0] for it in group],
-                enabled_styles=self.character_anim_styles,
-                canvas_w=self.target_w,
-                canvas_h=self.target_h,
-                exclude_indices=excluded_vids,
-            )
 
         vids = self._extract_video_list_from_tiles(group, cells, inset_border=True)
         del group
@@ -1856,7 +1832,8 @@ class PhotoManager(GooglePhotosMixin):
         """
         Composes a "Google Photo Wall" v2 slide containing randomly 1 to 3 enlarged,
         gently overlapping tilted white-framed prints with localized dates over an
-        unfocused blurred pattern backdrop, stashing fly-in sprites and optional 2D characters.
+        unfocused blurred pattern backdrop, stashing fly-in sprites. When only 1
+        photo is chosen, renders full screen without Polaroid frames.
         """
         group: List[Tuple[Any, Optional[str]]] = []
         seen_keys: Set[str] = set()
@@ -1933,6 +1910,12 @@ class PhotoManager(GooglePhotosMixin):
 
         if not group:
             return None, []
+        if len(group) == 1:
+            self._last_built_photo_wall_anim = None
+            img, _ = group[0]
+            canvas, rects = self._compose_single_photo(img)
+            vids = self._extract_video_list_from_tiles(group, rects, inset_border=False)
+            return canvas, vids
 
         lang = str(getattr(self, "language", "en") or "en")
         self._photo_wall_tilt_seq = getattr(self, "_photo_wall_tilt_seq", 0) + 1
@@ -1962,18 +1945,6 @@ class PhotoManager(GooglePhotosMixin):
             return_anim_bundle=True,
         )
         self._last_built_photo_wall_anim = anim_bundle
-        if self.character_anim_enabled and anim_bundle and anim_bundle.get("cards"):
-            card_rects = [tuple(c["card_rect"]) for c in anim_bundle["cards"]]
-            excluded_vids = [i for i, (_, mp4) in enumerate(group) if mp4 is not None]
-            self._last_built_char_anim = build_slide_character_bundle(
-                mode="photo-wall",
-                rects=card_rects,
-                images=[im for (im, _) in group],
-                enabled_styles=self.character_anim_styles,
-                canvas_w=self.target_w,
-                canvas_h=self.target_h,
-                exclude_indices=excluded_vids,
-            )
         logger.info(
             "Rendering photo-wall layout with %d framed prints (tilts=%s, lang=%s).",
             len(group),
@@ -2247,7 +2218,6 @@ class PhotoManager(GooglePhotosMixin):
     def _build_next_slide(self) -> Tuple[Optional[Any], List[Dict[str, Any]]]:
         """Returns `(composed_pil_image, list_of_video_infos)`."""
         self._last_built_photo_wall_anim = None
-        self._last_built_char_anim = None
         while self._test_styles_queue:
             test_style = self._test_styles_queue.popleft()
             res = self._build_test_video_slide(test_style)
@@ -2466,64 +2436,6 @@ class PhotoManager(GooglePhotosMixin):
         self.current_photo_wall_anim = None
         return anim
 
-    def _convert_char_anim_to_pygame(self, bundle: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-        if not bundle or not PYGAME_AVAILABLE:
-            return None
-        try:
-            conv_bundle: Dict[str, Any] = {
-                "mode": bundle.get("mode", "grid"),
-                "canvas_w": int(bundle.get("canvas_w", self.target_w)),
-                "canvas_h": int(bundle.get("canvas_h", self.target_h)),
-                "rects": list(bundle.get("rects") or []),
-                "traveler": None,
-                "peek": None,
-            }
-            trav = bundle.get("traveler")
-            if trav:
-                fwd = [self._create_pygame_rgba_surface(sp) for sp in (trav.get("poses_fwd") or [])]
-                fwd = [s for s in fwd if s is not None]
-                rev = [self._create_pygame_rgba_surface(sp) for sp in (trav.get("poses_rev") or [])]
-                rev = [s for s in rev if s is not None] or fwd
-                if fwd:
-                    conv_bundle["traveler"] = {
-                        "from_idx": int(trav.get("from_idx", 0)),
-                        "to_idx": int(trav.get("to_idx", 0)),
-                        "style": trav.get("style", "chibi"),
-                        "char_h": int(trav.get("char_h", 140)),
-                        "base_facing": int(trav.get("base_facing", 1)),
-                        "poses_fwd": fwd,
-                        "poses_rev": rev,
-                        "cycle_ms": int(trav.get("cycle_ms", 4200)),
-                        "start_delay_ms": int(trav.get("start_delay_ms", 800)),
-                    }
-            peek = bundle.get("peek")
-            if peek:
-                pp = [self._create_pygame_rgba_surface(sp) for sp in (peek.get("poses") or [])]
-                pp = [s for s in pp if s is not None]
-                if pp:
-                    conv_bundle["peek"] = {
-                        "card_idx": int(peek.get("card_idx", 0)),
-                        "edge": peek.get("edge", "top"),
-                        "edge_frac": float(peek.get("edge_frac", 0.70)),
-                        "style": peek.get("style", "chibi"),
-                        "char_h": int(peek.get("char_h", 130)),
-                        "poses": pp,
-                        "cycle_ms": int(peek.get("cycle_ms", 3400)),
-                        "start_delay_ms": int(peek.get("start_delay_ms", 900)),
-                    }
-            if conv_bundle["traveler"] is None and conv_bundle["peek"] is None:
-                return None
-            return conv_bundle
-        except Exception as e:
-            logger.debug("Character animation conversion skipped: %s", e)
-            return None
-
-    def consume_char_anim(self) -> Optional[Dict[str, Any]]:
-        """Returns and clears the pending 2D character overlay payload for the active slide."""
-        anim = getattr(self, "current_char_anim", None)
-        self.current_char_anim = None
-        return anim
-
     def trigger_prefetch_next(self):
         if self._is_prefetching or self.prefetched_surface is not None:
             return
@@ -2536,9 +2448,7 @@ class PhotoManager(GooglePhotosMixin):
                 try:
                     pil_img, vid_list = self._build_next_slide()
                     raw_anim = self._last_built_photo_wall_anim
-                    raw_char = self._last_built_char_anim
                     self._last_built_photo_wall_anim = None
-                    self._last_built_char_anim = None
                     if pil_img:
                         surf = self._create_pygame_surface(pil_img)
                         del pil_img
@@ -2546,8 +2456,7 @@ class PhotoManager(GooglePhotosMixin):
                             self.prefetched_video_list = vid_list
                             self.prefetched_surface = surf
                             self.prefetched_photo_wall_anim = self._convert_photo_wall_anim_to_pygame(raw_anim)
-                            self.prefetched_char_anim = self._convert_char_anim_to_pygame(raw_char)
-                    del raw_anim, raw_char
+                    del raw_anim
                     gc.collect()
                 finally:
                     self._is_prefetching = False
@@ -2557,23 +2466,20 @@ class PhotoManager(GooglePhotosMixin):
     def get_initial_slide(self) -> Tuple[Optional[Any], List[Dict[str, Any]]]:
         pil_img, vid_list = self._build_next_slide()
         raw_anim = self._last_built_photo_wall_anim
-        raw_char = self._last_built_char_anim
         self._last_built_photo_wall_anim = None
-        self._last_built_char_anim = None
         if pil_img:
             surf = self._create_pygame_surface(pil_img)
             del pil_img
             self.current_surface = surf
             self.current_video_list = vid_list
             self.current_photo_wall_anim = self._convert_photo_wall_anim_to_pygame(raw_anim)
-            self.current_char_anim = self._convert_char_anim_to_pygame(raw_char)
-            del raw_anim, raw_char
+            del raw_anim
             # Defer background multi-photo download/Pillow/GC work while a video slide plays
             # so 100% of CPU, GIL, and RAM bandwidth go to smooth video playback.
             if not (self.video_mode == "play" and vid_list):
                 self.trigger_prefetch_next()
             return self.current_surface, self.current_video_list
-        del raw_anim, raw_char
+        del raw_anim
         return None, []
 
     def advance_slide(self) -> Tuple[Optional[Any], List[Dict[str, Any]]]:
@@ -2587,32 +2493,25 @@ class PhotoManager(GooglePhotosMixin):
         new_surf = None
         new_vids: List[Dict[str, Any]] = []
         new_anim: Optional[Dict[str, Any]] = None
-        new_char: Optional[Dict[str, Any]] = None
         with self._prefetch_lock:
             if self.prefetched_surface is not None and not self._test_styles_queue:
                 new_surf = self.prefetched_surface
                 new_vids = self.prefetched_video_list
                 new_anim = self.prefetched_photo_wall_anim
-                new_char = self.prefetched_char_anim
                 self.prefetched_surface = None
                 self.prefetched_video_list = []
                 self.prefetched_photo_wall_anim = None
-                self.prefetched_char_anim = None
             else:
                 self.prefetched_surface = None
                 self.prefetched_video_list = []
                 self.prefetched_photo_wall_anim = None
-                self.prefetched_char_anim = None
                 pil_img, new_vids = self._build_next_slide()
                 raw_anim = self._last_built_photo_wall_anim
-                raw_char = self._last_built_char_anim
                 self._last_built_photo_wall_anim = None
-                self._last_built_char_anim = None
                 new_surf = self._create_pygame_surface(pil_img)
                 del pil_img
                 new_anim = self._convert_photo_wall_anim_to_pygame(raw_anim)
-                new_char = self._convert_char_anim_to_pygame(raw_char)
-                del raw_anim, raw_char
+                del raw_anim
 
         if new_surf:
             if PYGAME_AVAILABLE and pygame.display.get_surface() and threading.current_thread() is threading.main_thread():
@@ -2627,23 +2526,11 @@ class PhotoManager(GooglePhotosMixin):
                             card["sprite"] = card["sprite"].convert_alpha()
                     except Exception:
                         pass
-                if new_char:
-                    try:
-                        for key in ("poses_fwd", "poses_rev"):
-                            t = new_char.get("traveler")
-                            if t and t.get(key):
-                                t[key] = [s.convert_alpha() for s in t[key]]
-                        p = new_char.get("peek")
-                        if p and p.get("poses"):
-                            p["poses"] = [s.convert_alpha() for s in p["poses"]]
-                    except Exception:
-                        pass
             if self.current_surface is not None:
                 self._slide_history.append((self.current_surface, self.current_video_list))
             self.current_surface = new_surf
             self.current_video_list = new_vids
             self.current_photo_wall_anim = new_anim
-            self.current_char_anim = new_char
             gc.collect()
             if not (self.video_mode == "play" and new_vids):
                 self.trigger_prefetch_next()
@@ -2658,6 +2545,5 @@ class PhotoManager(GooglePhotosMixin):
             self.current_surface = prev_surf
             self.current_video_list = prev_vids
             self.current_photo_wall_anim = None
-            self.current_char_anim = None
             return self.current_surface, self.current_video_list
         return self.current_surface, self.current_video_list

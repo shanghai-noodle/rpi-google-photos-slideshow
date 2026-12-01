@@ -729,34 +729,6 @@ WEB_PORTAL_HTML = """<!DOCTYPE html>
     transform: translateX(20px);
     background: #FFFFFF;
   }
-  .char-anim-chips {
-    display: flex; flex-wrap: wrap; gap: 8px;
-    max-width: 100%; min-width: 0;
-  }
-  .char-anim-chip {
-    display: inline-flex; align-items: center; gap: 6px;
-    max-width: 100%; min-width: 0; overflow: hidden;
-    text-overflow: ellipsis; white-space: nowrap;
-    padding: 8px 14px; border-radius: 999px;
-    min-height: 38px; width: auto;
-    font-size: 0.85rem; font-weight: 600;
-    background: var(--md-sys-color-surface-container-low);
-    color: var(--md-sys-color-on-surface-variant);
-    border: 1.5px solid var(--md-sys-color-subtle-border);
-    cursor: pointer; transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
-  }
-  .char-anim-chip.active {
-    background: var(--md-sys-color-primary-container);
-    color: var(--md-sys-color-on-primary-container);
-    border-color: var(--md-sys-color-primary);
-  }
-  .char-anim-chip-dot {
-    width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0;
-    background: var(--md-sys-color-outline);
-  }
-  .char-anim-chip.active .char-anim-chip-dot {
-    background: var(--md-sys-color-primary);
-  }
 
   /* Collapsible M3 Disclosure */
   details.m3-disclosure {
@@ -1461,25 +1433,6 @@ WEB_PORTAL_HTML = """<!DOCTYPE html>
 
               <div class="form-group full">
                 <div class="switch-field-row">
-                  <label for="cfg-char-anim-enabled" data-i18n="lbl_char_anim_enabled">Animated 2D Character Overlay (Collages &amp; Wall)</label>
-                  <input type="checkbox" id="cfg-char-anim-enabled" class="m3-toggle" role="switch" onchange="syncCharAnimFieldsVisibility()">
-                </div>
-              </div>
-
-              <div class="form-group full hidden" id="group-char-anim-styles">
-                <label data-i18n="lbl_char_anim_styles">Character Styles (Cropped Photo Heads)</label>
-                <div id="char-anim-chips" class="char-anim-chips" role="group" aria-label="Character Styles">
-                  <button type="button" class="char-anim-chip active" data-char-style="chibi" aria-pressed="true" onclick="toggleCharAnimChip(this)"><span class="char-anim-chip-dot"></span><span data-i18n="char_style_chibi">Chibi Hoodie</span></button>
-                  <button type="button" class="char-anim-chip active" data-char-style="doodle" aria-pressed="true" onclick="toggleCharAnimChip(this)"><span class="char-anim-chip-dot"></span><span data-i18n="char_style_doodle">Sketch Doodle</span></button>
-                  <button type="button" class="char-anim-chip active" data-char-style="astronaut" aria-pressed="true" onclick="toggleCharAnimChip(this)"><span class="char-anim-chip-dot"></span><span data-i18n="char_style_astronaut">Space Explorer</span></button>
-                  <button type="button" class="char-anim-chip active" data-char-style="hero" aria-pressed="true" onclick="toggleCharAnimChip(this)"><span class="char-anim-chip-dot"></span><span data-i18n="char_style_hero">Mini Superhero</span></button>
-                  <button type="button" class="char-anim-chip active" data-char-style="party" aria-pressed="true" onclick="toggleCharAnimChip(this)"><span class="char-anim-chip-dot"></span><span data-i18n="char_style_party">Party Buddy</span></button>
-                </div>
-                <div id="hint-char-anim-styles" style="margin-top:6px; font-size:0.78rem; color:var(--md-sys-color-on-surface-variant);" data-i18n="hint_char_anim_styles">Characters peek out of and hop between tile borders on collage &amp; Photo Wall styles.</div>
-              </div>
-
-              <div class="form-group full">
-                <div class="switch-field-row">
                   <label for="cfg-night-enabled" data-i18n="lbl_night_enabled">Enable Scheduled Night Mode</label>
                   <input type="checkbox" id="cfg-night-enabled" class="m3-toggle" role="switch" onchange="syncNightFieldsVisibility()">
                 </div>
@@ -1969,14 +1922,6 @@ const I18N = {
     opt_rot_180: "180° (Landscape Inverted)",
     lbl_refresh: "Album Auto-Sync Interval (hours)",
     lbl_shuffle: "Shuffle Photos & Videos Randomly",
-    lbl_char_anim_enabled: "Animated 2D Character Overlay (Collages & Wall)",
-    lbl_char_anim_styles: "Character Styles (Cropped Photo Heads)",
-    hint_char_anim_styles: "Characters peek out of and hop between tile borders on collage & Photo Wall styles.",
-    char_style_chibi: "Chibi Hoodie",
-    char_style_doodle: "Sketch Doodle",
-    char_style_astronaut: "Space Explorer",
-    char_style_hero: "Mini Superhero",
-    char_style_party: "Party Buddy",
     lbl_night_enabled: "Enable Scheduled Night Mode",
     lbl_night_start: "Night Mode Start (Sleep)",
     lbl_night_end: "Night Mode End (Wake)",
@@ -2194,14 +2139,6 @@ const I18N = {
     opt_rot_180: "180°（反向横屏）",
     lbl_refresh: "相册自动同步间隔（小时）",
     lbl_shuffle: "随机打乱照片与视频顺序",
-    lbl_char_anim_enabled: "2D 萌趣小人动画叠加（拼贴与照片墙）",
-    lbl_char_anim_styles: "小人角色造型（自动截取照片头像）",
-    hint_char_anim_styles: "小人会在拼贴格或拍立得相片边框间探头穿梭跳跃，可自由多选。",
-    char_style_chibi: "连帽潮娃",
-    char_style_doodle: "简笔涂鸦",
-    char_style_astronaut: "太空宇航员",
-    char_style_hero: "迷你超人",
-    char_style_party: "派对小星",
     lbl_night_enabled: "启用定时夜间休眠模式",
     lbl_night_start: "夜间休眠开始时间",
     lbl_night_end: "早晨自动唤醒时间",
@@ -2419,14 +2356,6 @@ const I18N = {
     opt_rot_180: "180°（横向き反転）",
     lbl_refresh: "アルバム自動同期間隔（時間）",
     lbl_shuffle: "写真と動画をランダムにシャッフル",
-    lbl_char_anim_enabled: "2Dキャラクターアニメーション（コラージュ＆ウォール）",
-    lbl_char_anim_styles: "キャラクタースタイル（写真の顔切り抜き）",
-    hint_char_anim_styles: "写真の枠からひょっこり顔を出してタイル間をジャンプします。",
-    char_style_chibi: "ちびフーディ",
-    char_style_doodle: "らくがき風",
-    char_style_astronaut: "宇宙飛行士",
-    char_style_hero: "ミニヒーロー",
-    char_style_party: "パーティーハット",
     lbl_night_enabled: "スケジュールされたナイトモードを有効化",
     lbl_night_start: "ナイトモード開始（スリープ）",
     lbl_night_end: "ナイトモード終了（ウェイク）",
@@ -2644,14 +2573,6 @@ const I18N = {
     opt_rot_180: "180° (가로 모드 반전)",
     lbl_refresh: "앨범 자동 동기화 주기 (시간)",
     lbl_shuffle: "사진 및 동영상 무작위 셔플",
-    lbl_char_anim_enabled: "2D 캐릭터 애니메이션 오버레이 (콜라주 및 월)",
-    lbl_char_anim_styles: "캐릭터 스타일 (사진 얼굴 크롭)",
-    hint_char_anim_styles: "콜라주 및 포토 월 테두리 사이를 캐릭터가 넘나들며 통통 뜁니다.",
-    char_style_chibi: "치비 후디",
-    char_style_doodle: "스케치 두들",
-    char_style_astronaut: "우주 탐험가",
-    char_style_hero: "미니 슈퍼히어로",
-    char_style_party: "파티 버디",
     lbl_night_enabled: "예약된 야간 절전 모드 사용",
     lbl_night_start: "야간 모드 시작 (절전)",
     lbl_night_end: "야간 모드 종료 (기상)",
@@ -2869,14 +2790,6 @@ const I18N = {
     opt_rot_180: "180° (Horizontal Invertido)",
     lbl_refresh: "Intervalo de Sincronización (horas)",
     lbl_shuffle: "Mezclar Fotos y Videos Aleatoriamente",
-    lbl_char_anim_enabled: "Personajes 2D Animados (Collages y Muro)",
-    lbl_char_anim_styles: "Estilos de Personajes (Rostros Recortados)",
-    hint_char_anim_styles: "Los personajes se asoman y saltan entre los marcos en diseños collage y Muro de Fotos.",
-    char_style_chibi: "Chibi Sudadera",
-    char_style_doodle: "Garabato Ink",
-    char_style_astronaut: "Astronauta",
-    char_style_hero: "Superhéroe",
-    char_style_party: "Fiesta",
     lbl_night_enabled: "Activar Modo Nocturno Programado",
     lbl_night_start: "Inicio del Modo Nocturno (Dormir)",
     lbl_night_end: "Fin del Modo Nocturno (Despertar)",
@@ -3094,14 +3007,6 @@ const I18N = {
     opt_rot_180: "180° (Querformat gedreht)",
     lbl_refresh: "Auto-Sync-Intervall (Stunden)",
     lbl_shuffle: "Fotos & Videos zufällig mischen",
-    lbl_char_anim_enabled: "Animierte 2D-Charaktere (Collagen & Fotowand)",
-    lbl_char_anim_styles: "Charakter-Stile (Ausgeschnittene Köpfe)",
-    hint_char_anim_styles: "Charaktere lugen hinter Kachelrändern hervor und hüpfen zwischen Collagen.",
-    char_style_chibi: "Chibi-Hoodie",
-    char_style_doodle: "Skizzen-Doodle",
-    char_style_astronaut: "Astronaut",
-    char_style_hero: "Mini-Superheld",
-    char_style_party: "Party-Freund",
     lbl_night_enabled: "Geplanten Nachtmodus aktivieren",
     lbl_night_start: "Nachtmodus Start (Ruhemodus)",
     lbl_night_end: "Nachtmodus Ende (Aufwachen)",
@@ -3679,52 +3584,6 @@ function syncVideoAudioFieldsVisibility() {
   if (volInput) volInput.disabled = (mode !== 'play' || !audioChecked);
 }
 document.getElementById('cfg-videos')?.addEventListener('change', syncVideoAudioFieldsVisibility);
-
-const VALID_CHAR_ANIM_STYLES = ['chibi', 'doodle', 'astronaut', 'hero', 'party'];
-
-function normalizeCharAnimStyles(raw) {
-  const items = Array.isArray(raw)
-    ? raw.map(x => String(x || '').trim().toLowerCase())
-    : (typeof raw === 'string' ? raw.split(',').map(x => x.trim().toLowerCase()) : VALID_CHAR_ANIM_STYLES.slice());
-  const set = new Set(items.filter(Boolean));
-  const out = VALID_CHAR_ANIM_STYLES.filter(s => set.has(s));
-  return out.length ? out : ['chibi'];
-}
-
-function getSelectedCharAnimStyles() {
-  const btns = Array.from(document.querySelectorAll('#char-anim-chips .char-anim-chip.active'));
-  const picked = btns.map(b => b.getAttribute('data-char-style')).filter(Boolean);
-  return picked.length ? normalizeCharAnimStyles(picked) : ['chibi'];
-}
-
-function applyCharAnimStylesToUi(raw) {
-  const activeSet = new Set(normalizeCharAnimStyles(raw));
-  document.querySelectorAll('#char-anim-chips .char-anim-chip').forEach(btn => {
-    const st = btn.getAttribute('data-char-style');
-    const on = activeSet.has(st);
-    btn.classList.toggle('active', on);
-    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
-  });
-}
-
-function toggleCharAnimChip(btn) {
-  if (!btn) return;
-  const isActive = btn.classList.contains('active');
-  const activeCount = document.querySelectorAll('#char-anim-chips .char-anim-chip.active').length;
-  if (isActive && activeCount <= 1) {
-    showToast(t('hint_char_anim_styles'));
-    return;
-  }
-  const next = !isActive;
-  btn.classList.toggle('active', next);
-  btn.setAttribute('aria-pressed', next ? 'true' : 'false');
-}
-
-function syncCharAnimFieldsVisibility() {
-  const enabled = Boolean(document.getElementById('cfg-char-anim-enabled')?.checked);
-  const grp = document.getElementById('group-char-anim-styles');
-  if (grp) grp.classList.toggle('hidden', !enabled);
-}
 
 /* -------- SAVED ALBUMS -------- */
 const googlePhotosSvg = `<svg width="18" height="18" aria-label="Google Photos" role="img" viewBox="0 0 24 24"><path fill="#EA4335" d="M12 2A5 5 0 0 1 12 12Z"/><path fill="#4285F4" d="M22 12A5 5 0 0 1 12 12Z"/><path fill="#34A853" d="M12 22A5 5 0 0 1 12 12Z"/><path fill="#FBBC04" d="M2 12A5 5 0 0 1 12 12Z"/></svg>`;
@@ -4468,10 +4327,6 @@ function applySettingsToForm(cfg) {
   if (refEl) refEl.value = cfg.refresh_hours ?? 12;
   const shufEl = document.getElementById('cfg-shuffle');
   if (shufEl) shufEl.checked = Boolean(cfg.shuffle);
-  const charEnEl = document.getElementById('cfg-char-anim-enabled');
-  if (charEnEl) charEnEl.checked = Boolean(cfg.character_anim_enabled);
-  applyCharAnimStylesToUi(cfg.character_anim_styles);
-  syncCharAnimFieldsVisibility();
   const nightEnEl = document.getElementById('cfg-night-enabled');
   if (nightEnEl) nightEnEl.checked = Boolean(cfg.night_mode_enabled);
   const nightStartEl = document.getElementById('cfg-night-start');
@@ -4576,14 +4431,6 @@ function selectFleetTarget(target) {
       if (vidVolEl) vidVolEl.value = String(Math.max(0, Math.min(100, isNaN(nodeVol) ? 30 : Math.round(nodeVol))));
       syncVideoVolumeLabel(vidVolEl ? vidVolEl.value : 30);
       syncVideoAudioFieldsVisibility();
-      const charEnEl = document.getElementById('cfg-char-anim-enabled');
-      if (charEnEl && node.character_anim_enabled !== undefined) {
-        charEnEl.checked = Boolean(node.character_anim_enabled);
-      }
-      if (node.character_anim_styles !== undefined) {
-        applyCharAnimStylesToUi(node.character_anim_styles);
-      }
-      syncCharAnimFieldsVisibility();
       renderSavedAlbums([], '', '');
     }
     const logBox = document.getElementById('log-box');
@@ -5565,8 +5412,6 @@ async function saveSettings(e) {
     fit: document.getElementById('cfg-fit').value,
     refresh_hours: parseFloat(document.getElementById('cfg-refresh').value),
     shuffle: document.getElementById('cfg-shuffle').checked,
-    character_anim_enabled: Boolean(document.getElementById('cfg-char-anim-enabled')?.checked),
-    character_anim_styles: getSelectedCharAnimStyles(),
     night_mode_enabled: document.getElementById('cfg-night-enabled').checked,
     night_start: document.getElementById('cfg-night-start').value,
     night_end: document.getElementById('cfg-night-end').value,
