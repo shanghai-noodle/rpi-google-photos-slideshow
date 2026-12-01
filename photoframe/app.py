@@ -2090,7 +2090,7 @@ class SlideshowApp:
         if "language" in data and str(data["language"]) in ("en", "zh", "ja", "ko", "es", "de"):
             clean["language"] = str(data["language"])
         if "landscape_mode" in data and str(data["landscape_mode"]) in (
-            "collage", "stack", "triple", "bento", "trio", "classic-5",
+            "collage", "photo-wall", "stack", "triple", "bento", "trio", "classic-5",
             "mosaic-7", "sidebar-9", "mondrian-8", "grid-3-2-3", "single"
         ):
             clean["landscape_mode"] = str(data["landscape_mode"])
@@ -2588,6 +2588,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         "-l", "--landscape-mode",
         choices=[
             "collage",
+            "photo-wall",
             "stack",
             "triple",
             "bento",
@@ -2603,6 +2604,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         help=(
             "How photos are presented on screen: "
             "'collage' (weighted mix of full-screen single portrait/landscape slides + all 9 even-gap grid templates), "
+            "'photo-wall' (Google Photo Wall: up to 3 staggered framed prints on a light gallery wall), "
             "'stack' (2-tile stack), "
             "'triple' (3-tile stack), "
             "'bento' (4-tile Bento grid), "

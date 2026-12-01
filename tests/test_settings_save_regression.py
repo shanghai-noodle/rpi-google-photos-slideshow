@@ -245,6 +245,13 @@ class TestSaveSettingsRegression(unittest.TestCase):
         self.assertFalse(res["ok"])
         self.assertIn("kaboom", res["error"])
 
+    def test_photo_wall_layout_mode_persistence(self):
+        payload = dict(self.BROWSER_PAYLOAD, landscape_mode="photo-wall")
+        code, res, _ = self._request("/api/settings", "POST", payload, self.cookie)
+        self.assertEqual(code, 200, res)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(self.store.get_settings().get("landscape_mode"), "photo-wall")
+
 
 if __name__ == "__main__":
     unittest.main()

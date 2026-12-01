@@ -9,7 +9,9 @@ background with thin `2px` white borders and live FFmpeg video playback in any t
 from __future__ import annotations
 
 import collections
+import datetime
 import gc
+import math
 import os
 import random
 import shutil
@@ -26,10 +28,10 @@ except ImportError:
     PYGAME_AVAILABLE = False
 
 try:
-    from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageOps
+    from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
     PIL_AVAILABLE = True
 except ImportError:
-    Image = ImageDraw = ImageEnhance = ImageFilter = ImageOps = None
+    Image = ImageDraw = ImageEnhance = ImageFilter = ImageFont = ImageOps = None
     PIL_AVAILABLE = False
 
 from .gphotos import GooglePhotosMixin
@@ -53,6 +55,9 @@ class PhotoManager(GooglePhotosMixin):
         "grid-mondrian-8",
         "grid-3-2-3",
     )
+
+    PHOTO_WALL_MAX_ITEMS = 3
+    _PHOTO_WALL_FONT_CACHE: Dict[int, Any] = {}
 
     def __init__(
         self,
@@ -876,6 +881,555 @@ class PhotoManager(GooglePhotosMixin):
         gc.collect()
         return canvas, vids
 
+    # --------------------------------------------------------------------------
+    # Google Photo Wall Style Composer (Max 3 Staggered Framed Prints)
+    # --------------------------------------------------------------------------
+
+    @staticmethod
+    def format_photo_wall_date(ts_val: Any) -> Tuple[str, str]:
+        """
+        Formats a media timestamp (seconds or milliseconds since epoch) into
+        `(DAY_MON, YEAR)` such as `("12 JUN", "2018")`, or `("", "")` if undated.
+        """
+        try:
+            raw = int(ts_val or 0)
+        except Exception:
+            return ("", "")
+        ts_sec = raw // 1000 if raw > 100000000000 else raw
+        if ts_sec <= 946684800:  # Before 2000-01-01 UTC
+            return ("", "")
+        try:
+            dt = datetime.datetime.fromtimestamp(ts_sec)
+            return (dt.strftime("%d %b").upper(), dt.strftime("%Y"))
+        except Exception:
+            return ("", "")
+
+    def _lookup_item_timestamp(self, source_url: str) -> int:
+        if not source_url:
+            return 0
+        key = self._normalize_media_key(source_url)
+        if not key:
+            return 0
+        with self._sources_lock:
+            return int((getattr(self, "_item_added_ts", {}) or {}).get(key, 0) or 0)
+
+    @staticmethod
+    def _make_photo_wall_card_slot(cx: int, cy: int, cw: int, ch: int) -> Dict[str, Tuple[int, int, int, int]]:
+        cw = max(24, int(round(cw)))
+        ch = max(28, int(round(ch)))
+        min_dim = min(cw, ch)
+        b_side = max(4, min(cw // 6, int(round(min_dim * 0.036))))
+        b_top = b_side
+        b_bot = max(b_side + 8, min(ch // 4, int(round(min_dim * 0.088))))
+        avail_pw = max(2, cw - 2 * b_side)
+        avail_ph = max(2, ch - b_top - b_bot)
+        pw = max(2, (avail_pw // 2) * 2)
+        ph = max(2, (avail_ph // 2) * 2)
+        px = int(cx) + (cw - pw) // 2
+        py = int(cy) + b_top
+        return {
+            "card": (int(cx), int(cy), int(cw), int(ch)),
+            "photo": (int(px), int(py), int(pw), int(ph)),
+        }
+
+    @classmethod
+    def compute_photo_wall_cards(
+        cls,
+        target_w: int,
+        target_h: int,
+        photo_aspects: List[float],
+        variant: int = 0,
+    ) -> List[Dict[str, Tuple[int, int, int, int]]]:
+        """
+        Computes up to 3 axis-aligned, non-overlapping framed print slots
+        (`{"card": (cx, cy, cw, ch), "photo": (px, py, pw, ph)}`) over a light
+        gallery wall for both horizontal (`W >= H`) and portrait (`H > W`) screens.
+        """
+        W = max(120, int(target_w))
+        H = max(120, int(target_h))
+        aspects = [
+            max(0.45, min(2.2, float(a if a and a > 0 else 1.333)))
+            for a in (photo_aspects[: cls.PHOTO_WALL_MAX_ITEMS] or [1.333])
+        ]
+        n = len(aspects)
+        v = int(variant) % 4
+        slots: List[Optional[Dict[str, Tuple[int, int, int, int]]]] = [None] * n
+
+        def card_ar_for_photo(a: float, lo: float, hi: float) -> float:
+            ca = max(lo, min(hi, a))
+            return 1.0 / (1.0 / ca + 0.048)
+
+        if W >= H:
+            mx = max(12, int(round(W * 0.045)))
+            my = max(12, int(round(H * 0.055)))
+            gap_x = max(10, int(round(W * 0.034)))
+            gap_y = max(10, int(round(H * 0.042)))
+            inner_w = max(80, W - 2 * mx)
+            inner_h = max(80, H - 2 * my)
+
+            if n == 1:
+                car = card_ar_for_photo(aspects[0], 0.55, 1.75)
+                max_w = inner_w * 0.84
+                max_h = inner_h * 0.86
+                ch_f = min(max_h, max_w / car)
+                cw_f = ch_f * car
+                cx = int(round((W - cw_f) / 2.0))
+                cy = int(round((H - ch_f) / 2.0))
+                slots[0] = cls._make_photo_wall_card_slot(cx, cy, cw_f, ch_f)
+            elif n == 2:
+                cars = [card_ar_for_photo(a, 0.64, 1.55) for a in aspects]
+                if v % 2 == 0:
+                    scales = [0.88, 0.80]
+                    y_fracs = [0.22, 0.78]
+                else:
+                    scales = [0.80, 0.88]
+                    y_fracs = [0.78, 0.22]
+                avail_w = max(40, inner_w - gap_x)
+                total_w_at_u = sum(scales[i] * cars[i] for i in range(2))
+                u = min((avail_w * 0.94) / max(0.1, total_w_at_u), inner_h / max(scales))
+                cws = [max(32, int(round(scales[i] * cars[i] * u))) for i in range(2)]
+                chs = [max(36, int(round(scales[i] * u))) for i in range(2)]
+                sum_w = sum(cws) + gap_x
+                cur_x = mx + max(0, (inner_w - sum_w) // 2)
+                for i in range(2):
+                    slack_y = max(0, inner_h - chs[i])
+                    cy = my + int(round(y_fracs[i] * slack_y))
+                    slots[i] = cls._make_photo_wall_card_slot(cur_x, cy, cws[i], chs[i])
+                    cur_x += cws[i] + gap_x
+            else:
+                land_count = sum(1 for a in aspects if a >= 1.05)
+                if land_count <= 1:
+                    cars = [card_ar_for_photo(a, 0.66, 1.38) for a in aspects]
+                    if v == 0:
+                        base_scales, y_fracs = [0.81, 0.75, 0.92], [0.36, 0.82, 0.16]
+                    elif v == 1:
+                        base_scales, y_fracs = [0.92, 0.75, 0.81], [0.16, 0.82, 0.36]
+                    elif v == 2:
+                        base_scales, y_fracs = [0.77, 0.91, 0.79], [0.78, 0.18, 0.56]
+                    else:
+                        base_scales, y_fracs = [0.76, 0.84, 0.92], [0.80, 0.45, 0.14]
+                    scales = [
+                        base_scales[i] * (min(1.0, math.pow(0.95 / cars[i], 0.45)) if cars[i] > 1.0 else 1.0)
+                        for i in range(3)
+                    ]
+                    avail_w = max(60, inner_w - 2 * gap_x)
+                    total_w_at_u = sum(scales[i] * cars[i] for i in range(3))
+                    u = min(avail_w / max(0.1, total_w_at_u), inner_h / max(scales))
+                    cws = [max(30, int(round(scales[i] * cars[i] * u))) for i in range(3)]
+                    chs = [max(34, int(round(scales[i] * u))) for i in range(3)]
+                    sum_w = sum(cws) + 2 * gap_x
+                    cur_x = mx + max(0, (inner_w - sum_w) // 2)
+                    for i in range(3):
+                        slack_y = max(0, inner_h - chs[i])
+                        cy = my + int(round(y_fracs[i] * slack_y))
+                        slots[i] = cls._make_photo_wall_card_slot(cur_x, cy, cws[i], chs[i])
+                        cur_x += cws[i] + gap_x
+                else:
+                    # 2+1 asymmetric gallery cluster when 2 or 3 landscape photos are present
+                    port_indices = [idx for idx, a in enumerate(aspects) if a < 1.05]
+                    if port_indices:
+                        hero_idx = port_indices[0]
+                    else:
+                        hero_idx = 2 if v in (0, 3) else 0
+                    stack_indices = [idx for idx in range(3) if idx != hero_idx]
+                    hero_on_right = v in (0, 2)
+
+                    hero_car = card_ar_for_photo(aspects[hero_idx], 0.65, 1.55)
+                    hero_col_w = int(round(inner_w * (0.40 if hero_car < 1.0 else 0.46)))
+                    stack_col_w = max(40, inner_w - hero_col_w - gap_x)
+
+                    if hero_on_right:
+                        stack_col_x = mx
+                        hero_col_x = mx + stack_col_w + gap_x
+                    else:
+                        hero_col_x = mx
+                        stack_col_x = mx + hero_col_w + gap_x
+
+                    # Fit hero card inside hero column
+                    h_ch = min(inner_h * 0.88, (hero_col_w * 0.94) / hero_car)
+                    h_cw = h_ch * hero_car
+                    h_cx = hero_col_x + int(round((hero_col_w - h_cw) * (0.60 if hero_on_right else 0.40)))
+                    h_cy = my + int(round((inner_h - h_ch) * (0.35 if v % 2 == 0 else 0.62)))
+                    slots[hero_idx] = cls._make_photo_wall_card_slot(h_cx, h_cy, h_cw, h_ch)
+
+                    # Fit 2 stacked cards vertically in stack column
+                    band_h = max(36, (inner_h - gap_y) // 2)
+                    s_scales = [0.96, 0.88] if v % 2 == 0 else [0.88, 0.96]
+                    s_x_fracs = [0.20, 0.85] if v in (0, 3) else [0.85, 0.20]
+                    s_cws: List[int] = []
+                    s_chs: List[int] = []
+                    for j, s_idx in enumerate(stack_indices):
+                        scar = card_ar_for_photo(aspects[s_idx], 0.85, 1.65)
+                        max_w_j = stack_col_w * s_scales[j]
+                        max_h_j = band_h * 0.96
+                        ch_j = min(max_h_j, max_w_j / scar)
+                        cw_j = ch_j * scar
+                        s_cws.append(max(30, int(round(cw_j))))
+                        s_chs.append(max(34, int(round(ch_j))))
+                    total_stack_h = s_chs[0] + gap_y + s_chs[1]
+                    cur_sy = my + max(0, (inner_h - total_stack_h) // 2)
+                    for j, s_idx in enumerate(stack_indices):
+                        slack_x = max(0, stack_col_w - s_cws[j])
+                        sx = stack_col_x + int(round(s_x_fracs[j] * slack_x))
+                        slots[s_idx] = cls._make_photo_wall_card_slot(sx, cur_sy, s_cws[j], s_chs[j])
+                        cur_sy += s_chs[j] + gap_y
+        else:
+            # Portrait screen orientation (target_h > target_w, e.g. 1080x1920)
+            mx = max(12, int(round(W * 0.055)))
+            my = max(12, int(round(H * 0.045)))
+            gap_x = max(10, int(round(W * 0.040)))
+            gap_y = max(10, int(round(H * 0.030)))
+            inner_w = max(80, W - 2 * mx)
+            inner_h = max(80, H - 2 * my)
+
+            if n == 1:
+                car = card_ar_for_photo(aspects[0], 0.55, 1.75)
+                max_w = inner_w * 0.88
+                max_h = inner_h * 0.82
+                ch_f = min(max_h, max_w / car)
+                cw_f = ch_f * car
+                cx = int(round((W - cw_f) / 2.0))
+                cy = int(round((H - ch_f) / 2.0))
+                slots[0] = cls._make_photo_wall_card_slot(cx, cy, cw_f, ch_f)
+            elif n == 2:
+                band_h = max(40, (inner_h - gap_y) // 2)
+                scales = [0.90, 0.82] if v % 2 == 0 else [0.82, 0.90]
+                x_fracs = [0.22, 0.80] if v in (0, 3) else [0.80, 0.22]
+                cws, chs = [], []
+                for i in range(2):
+                    car = card_ar_for_photo(aspects[i], 0.65, 1.60)
+                    ch_i = min(band_h * 0.94, (inner_w * scales[i]) / car)
+                    cw_i = ch_i * car
+                    cws.append(max(30, int(round(cw_i))))
+                    chs.append(max(34, int(round(ch_i))))
+                total_h = chs[0] + gap_y + chs[1]
+                cur_y = my + max(0, (inner_h - total_h) // 2)
+                for i in range(2):
+                    cx = mx + int(round(x_fracs[i] * max(0, inner_w - cws[i])))
+                    slots[i] = cls._make_photo_wall_card_slot(cx, cur_y, cws[i], chs[i])
+                    cur_y += chs[i] + gap_y
+            else:
+                land_count_p = sum(1 for a in aspects if a >= 1.05)
+                if land_count_p >= 2:
+                    # Stack 3 vertically staggered prints when 2+ photos are landscape
+                    avail_vh = max(60, inner_h - 2 * gap_y)
+                    row_weights = [1.22 if a < 1.0 else 0.92 for a in aspects]
+                    w_sum = max(0.5, sum(row_weights))
+                    scales = [0.88, 0.78, 0.86] if v % 2 == 0 else [0.84, 0.90, 0.78]
+                    x_fracs = [0.16, 0.86, 0.28] if v in (0, 2) else [0.84, 0.14, 0.72]
+                    cws, chs = [], []
+                    for i in range(3):
+                        band_i = avail_vh * (row_weights[i] / w_sum)
+                        car = card_ar_for_photo(aspects[i], 0.65, 1.72)
+                        ch_i = min(band_i * 0.95, (inner_w * scales[i]) / car)
+                        cw_i = ch_i * car
+                        cws.append(max(30, int(round(cw_i))))
+                        chs.append(max(34, int(round(ch_i))))
+                    total_h = sum(chs) + 2 * gap_y
+                    cur_y = my + max(0, (inner_h - total_h) // 2)
+                    for i in range(3):
+                        cx = mx + int(round(x_fracs[i] * max(0, inner_w - cws[i])))
+                        slots[i] = cls._make_photo_wall_card_slot(cx, cur_y, cws[i], chs[i])
+                        cur_y += chs[i] + gap_y
+                else:
+                    # 1+2 / 2+1 asymmetric gallery wall
+                    land_indices = [idx for idx, a in enumerate(aspects) if a >= 1.05]
+                    hero_idx = land_indices[0] if land_indices else (0 if v % 2 == 0 else 2)
+                    pair_indices = [idx for idx in range(3) if idx != hero_idx]
+                    hero_on_top = v in (0, 2)
+
+                    hero_band_h = int(round((inner_h - gap_y) * 0.44))
+                    pair_band_h = max(40, inner_h - gap_y - hero_band_h)
+                    if hero_on_top:
+                        hero_band_y = my
+                        pair_band_y = my + hero_band_h + gap_y
+                    else:
+                        pair_band_y = my
+                        hero_band_y = my + pair_band_h + gap_y
+
+                    hero_car = card_ar_for_photo(aspects[hero_idx], 0.65, 1.65)
+                    h_ch = min(hero_band_h * 0.94, (inner_w * 0.88) / hero_car)
+                    h_cw = h_ch * hero_car
+                    h_cx = mx + int(round(max(0.0, inner_w - h_cw) * (0.35 if v % 2 == 0 else 0.65)))
+                    h_cy = hero_band_y + int(round(max(0.0, hero_band_h - h_ch) * (0.55 if hero_on_top else 0.45)))
+                    slots[hero_idx] = cls._make_photo_wall_card_slot(h_cx, h_cy, h_cw, h_ch)
+
+                    p_cars = [card_ar_for_photo(aspects[idx], 0.60, 1.35) for idx in pair_indices]
+                    p_scales = [0.94, 0.84] if v % 2 == 0 else [0.84, 0.94]
+                    p_y_fracs = [0.20, 0.82] if v in (0, 3) else [0.82, 0.20]
+                    avail_pw = max(40, inner_w - gap_x)
+                    total_pw_at_u = sum(p_scales[j] * p_cars[j] for j in range(2))
+                    u = min(avail_pw / max(0.1, total_pw_at_u), pair_band_h / max(p_scales))
+                    p_cws = [max(28, int(round(p_scales[j] * p_cars[j] * u))) for j in range(2)]
+                    p_chs = [max(32, int(round(p_scales[j] * u))) for j in range(2)]
+                    sum_pw = sum(p_cws) + gap_x
+                    cur_px = mx + max(0, (inner_w - sum_pw) // 2)
+                    for j, p_idx in enumerate(pair_indices):
+                        slack_py = max(0, pair_band_h - p_chs[j])
+                        py_slot = pair_band_y + int(round(p_y_fracs[j] * slack_py))
+                        slots[p_idx] = cls._make_photo_wall_card_slot(cur_px, py_slot, p_cws[j], p_chs[j])
+                        cur_px += p_cws[j] + gap_x
+
+        return [s for s in slots if s is not None]
+
+    @staticmethod
+    def _make_photo_wall_canvas(target_w: int, target_h: int) -> Any:
+        """Creates a smooth matte light-gray gallery wall backdrop (`#EEF1F5` -> `#D1D8E0`)."""
+        if not PIL_AVAILABLE or not Image:
+            return None
+        try:
+            tw = 64
+            th = max(1, int(round(tw * (target_h / float(max(1, target_w))))))
+            grad = Image.new("RGB", (tw, th))
+            px_data = []
+            for y in range(th):
+                fy = y / float(max(1, th - 1))
+                for x in range(tw):
+                    fx = x / float(max(1, tw - 1))
+                    # Gentle overhead gallery light toward upper-right & subtle corner vignetting
+                    light = 0.55 * (1.0 - fy) + 0.30 * fx
+                    dx = fx - 0.55
+                    dy = fy - 0.35
+                    radial = max(0.0, 1.0 - math.sqrt(dx * dx + dy * dy) * 1.1)
+                    t = max(0.0, min(1.0, 0.65 * light + 0.35 * radial))
+                    r = int(round(209 + (240 - 209) * t))
+                    g = int(round(215 + (243 - 215) * t))
+                    b = int(round(223 + (247 - 223) * t))
+                    px_data.append((r, g, b))
+            grad.putdata(px_data)
+            resample = Image.Resampling.BILINEAR if hasattr(Image, "Resampling") else Image.BILINEAR
+            return grad.resize((target_w, target_h), resample)
+        except Exception:
+            return Image.new("RGB", (target_w, target_h), (226, 231, 237))
+
+    @classmethod
+    def _load_photo_wall_font(cls, font_px: int) -> Any:
+        if not PIL_AVAILABLE or not ImageFont:
+            return None
+        size = max(10, int(font_px))
+        cached = cls._PHOTO_WALL_FONT_CACHE.get(size)
+        if cached is not None:
+            return cached
+        candidates = (
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+            "/System/Library/Fonts/Helvetica.ttc",
+            "/System/Library/Fonts/SFNS.ttf",
+            "/Library/Fonts/Arial.ttf",
+        )
+        font_obj = None
+        for path in candidates:
+            if os.path.exists(path):
+                try:
+                    font_obj = ImageFont.truetype(path, size=size)
+                    break
+                except Exception:
+                    continue
+        if font_obj is None:
+            try:
+                font_obj = ImageFont.load_default()
+            except Exception:
+                font_obj = None
+        if font_obj is not None:
+            cls._PHOTO_WALL_FONT_CACHE[size] = font_obj
+        return font_obj
+
+    @classmethod
+    def _render_photo_wall_slide(
+        cls,
+        items_with_dates: List[Tuple[Any, Tuple[str, str]]],
+        target_w: int,
+        target_h: int,
+        variant: Optional[int] = None,
+    ) -> Tuple[Any, List[Tuple[int, int, int, int]]]:
+        """
+        Renders up to 3 physical white-framed prints with soft drop shadows and
+        optional bottom-chin date stamps onto the light matte gallery wall.
+        Returns `(canvas, photo_rects)`.
+        """
+        trimmed = items_with_dates[: cls.PHOTO_WALL_MAX_ITEMS]
+        aspects = [img.width / float(max(1, img.height)) for img, _ in trimmed]
+        chosen_variant = random.randint(0, 3) if variant is None else (int(variant) % 4)
+        slots = cls.compute_photo_wall_cards(target_w, target_h, aspects, variant=chosen_variant)
+
+        is_pil = bool(PIL_AVAILABLE and Image and hasattr(trimmed[0][0], "im"))
+        canvas = (
+            cls._make_photo_wall_canvas(target_w, target_h)
+            if is_pil
+            else trimmed[0][0].resize((target_w, target_h))
+        )
+        photo_rects: List[Tuple[int, int, int, int]] = []
+        draw = ImageDraw.Draw(canvas) if (is_pil and ImageDraw and canvas is not None) else None
+        resample = Image.Resampling.BILINEAR if (PIL_AVAILABLE and Image and hasattr(Image, "Resampling")) else 2
+
+        for idx, slot in enumerate(slots):
+            img, (date_left, date_right) = trimmed[idx]
+            cx, cy, cw, ch = slot["card"]
+            px, py, pw, ph = slot["photo"]
+            photo_rects.append((px, py, pw, ph))
+
+            if is_pil and Image and ImageDraw and ImageFilter and canvas is not None:
+                min_dim = min(cw, ch)
+                dx = max(4, int(round(min_dim * 0.015)))
+                dy = max(6, int(round(min_dim * 0.024)))
+                blur_r = max(4, int(round(min_dim * 0.026)))
+                pad_s = blur_r * 2 + 4
+
+                # Fast half-resolution soft drop shadow patch onto the light gallery wall
+                patch_w = cw + 2 * pad_s
+                patch_h = ch + 2 * pad_s
+                half_w = max(8, patch_w // 2)
+                half_h = max(8, patch_h // 2)
+                half_pad = max(2, pad_s // 2)
+                sh_mask = Image.new("L", (half_w, half_h), 0)
+                sh_draw = ImageDraw.Draw(sh_mask)
+                sh_draw.rectangle(
+                    (half_pad, half_pad, max(half_pad + 1, half_w - half_pad - 1), max(half_pad + 1, half_h - half_pad - 1)),
+                    fill=92,
+                )
+                sh_mask = sh_mask.filter(ImageFilter.GaussianBlur(max(2, blur_r // 2)))
+                sh_mask = sh_mask.resize((patch_w, patch_h), resample)
+                sh_rgb = Image.new("RGB", (patch_w, patch_h), (24, 32, 44))
+                canvas.paste(sh_rgb, (cx + dx - pad_s, cy + dy - pad_s), sh_mask)
+
+            if draw is not None:
+                # Crisp white gallery/Polaroid paper mat with delicate edge bevel
+                draw.rectangle(
+                    (cx, cy, cx + cw - 1, cy + ch - 1),
+                    fill=(252, 253, 255),
+                    outline=(212, 218, 226),
+                    width=1,
+                )
+
+            fitted = cls._smart_crop_fit(img, pw, ph)
+            if hasattr(canvas, "paste"):
+                canvas.paste(fitted, (px, py))
+
+            if draw is not None:
+                draw.rectangle(
+                    (px, py, px + pw - 1, py + ph - 1),
+                    outline=(224, 228, 234),
+                    width=1,
+                )
+                if date_left or date_right:
+                    chin_top = py + ph
+                    chin_bot = cy + ch
+                    chin_h = max(12, chin_bot - chin_top)
+                    font_px = max(10, min(28, int(round(chin_h * 0.44))))
+                    font = cls._load_photo_wall_font(font_px)
+                    text_color = (104, 114, 126)
+                    inset_pad = max(1, int(round(font_px * 0.1)))
+
+                    def _measure(txt: str) -> Tuple[int, int, int]:
+                        if not txt:
+                            return (0, 0, 0)
+                        try:
+                            bb = draw.textbbox((0, 0), txt, font=font)
+                            return (bb[2] - bb[0], bb[3] - bb[1], bb[1])
+                        except Exception:
+                            return (len(txt) * max(6, font_px // 2), font_px, 0)
+
+                    lw, lh, ltop = _measure(date_left)
+                    rw, rh, rtop = _measure(date_right)
+                    if date_left:
+                        ly = chin_top + (chin_h - lh) // 2 - ltop
+                        draw.text((px + inset_pad, ly), date_left, fill=text_color, font=font)
+                    if date_right and (lw + rw + inset_pad * 2 + 6 <= pw):
+                        ry = chin_top + (chin_h - rh) // 2 - rtop
+                        draw.text((px + pw - rw - inset_pad, ry), date_right, fill=text_color, font=font)
+
+        return canvas, photo_rects
+
+    def _compose_photo_wall(
+        self,
+        first_item: Optional[Tuple[Any, Optional[str]]] = None,
+    ) -> Tuple[Optional[Any], List[Dict[str, Any]]]:
+        """
+        Composes a "Google Photo Wall" slide containing 1 to 3 staggered, white-framed
+        prints with soft drop shadows on a light matte gallery wall.
+        """
+        group: List[Tuple[Any, Optional[str]]] = []
+        seen_keys: Set[str] = set()
+        vid_count = 0
+
+        def _try_add(item: Optional[Tuple[Any, Optional[str]]]) -> bool:
+            nonlocal vid_count
+            if not item:
+                return False
+            img, mp4_path = item
+            k = self._normalize_media_key(str(getattr(img, "_source_url", "") or ""))
+            if k and k in seen_keys:
+                return False
+            if mp4_path is not None:
+                if vid_count >= 2:
+                    return False
+                vid_count += 1
+            if k:
+                seen_keys.add(k)
+            group.append(item)
+            return True
+
+        if first_item is not None:
+            _try_add(first_item)
+
+        # Pull up to remaining slots from pre-decoded queues first
+        skipped_port: List[Tuple[Any, Optional[str]]] = []
+        skipped_land: List[Tuple[Any, Optional[str]]] = []
+        alt_port = True
+        while len(group) < self.PHOTO_WALL_MAX_ITEMS and (self._portrait_queue or self._landscape_queue):
+            q = self._portrait_queue if (alt_port and self._portrait_queue) else (
+                self._landscape_queue if self._landscape_queue else self._portrait_queue
+            )
+            alt_port = not alt_port
+            cand = q.popleft()
+            if not _try_add(cand):
+                if q is self._portrait_queue:
+                    skipped_port.append(cand)
+                else:
+                    skipped_land.append(cand)
+        for it in reversed(skipped_port):
+            self._portrait_queue.appendleft(it)
+        for it in reversed(skipped_land):
+            self._landscape_queue.appendleft(it)
+
+        with self._sources_lock:
+            distinct_sources = len(set(self._normalize_media_key(u) for u in self.photo_sources)) if self.photo_sources else 0
+
+        max_attempts = 12
+        attempts = 0
+        while len(group) < self.PHOTO_WALL_MAX_ITEMS and attempts < max_attempts:
+            if distinct_sources > 0 and len(seen_keys) >= distinct_sources:
+                break
+            attempts += 1
+            url = self._pop_next_source_url()
+            if not url:
+                break
+            k = self._normalize_media_key(url)
+            if k and k in seen_keys:
+                continue
+            if self.is_video_source(url) and self.video_mode == "play" and vid_count >= 2:
+                if len(self._video_url_queue) < self._video_url_queue.maxlen:
+                    self._video_url_queue.append(url)
+                continue
+            item = self._download_media_item(url)
+            if item:
+                _try_add(item)
+
+        if not group:
+            return None, []
+
+        items_with_dates = [
+            (img, self.format_photo_wall_date(self._lookup_item_timestamp(str(getattr(img, "_source_url", "") or ""))))
+            for (img, _) in group
+        ]
+        canvas, photo_rects = self._render_photo_wall_slide(items_with_dates, self.target_w, self.target_h)
+        logger.info("Rendering photo-wall layout with %d framed prints.", len(group))
+        vids = self._extract_video_list_from_tiles(group, photo_rects, inset_border=False)
+        del group
+        gc.collect()
+        return canvas, vids
+
     def _normalize_media_key(self, source: str) -> str:
         if not source or not isinstance(source, str):
             return ""
@@ -1145,7 +1699,7 @@ class PhotoManager(GooglePhotosMixin):
 
         is_horizontal_canvas = self.target_w >= self.target_h
 
-        if not is_horizontal_canvas:
+        if not is_horizontal_canvas and self.landscape_mode != "photo-wall":
             if self._portrait_queue and (len(self._portrait_queue) >= 3 or random.random() < 0.35):
                 p_img, p_mp4 = self._portrait_queue.popleft()
                 logger.info("Rendering full-screen portrait %s (%dx%d).", "video" if p_mp4 else "photo", p_img.width, p_img.height)
@@ -1189,6 +1743,9 @@ class PhotoManager(GooglePhotosMixin):
             out, rects = self._compose_single_photo(first_img)
             vids = self._extract_video_list_from_tiles([first_item], rects, inset_border=False)
             return out, vids
+
+        if self.landscape_mode == "photo-wall":
+            return self._compose_photo_wall(first_item=first_item)
 
         if is_horizontal_canvas:
             if is_land:

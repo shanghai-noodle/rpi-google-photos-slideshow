@@ -247,5 +247,136 @@ class TestCollageGeometryAndSmartCrop(unittest.TestCase):
         self.assertEqual(ry, 0)
 
 
+class TestPhotoWallLayout(unittest.TestCase):
+    def _assert_photo_wall_invariants(self, slots, canvas_w: int, canvas_h: int, expected_count: int, label: str):
+        self.assertEqual(len(slots), expected_count, f"{label}: unexpected card count")
+        self.assertLessEqual(len(slots), PhotoManager.PHOTO_WALL_MAX_ITEMS)
+        for idx, slot in enumerate(slots):
+            cx, cy, cw, ch = slot["card"]
+            px, py, pw, ph = slot["photo"]
+            self.assertGreaterEqual(cx, 10, f"{label} card {idx} touches left edge")
+            self.assertGreaterEqual(cy, 10, f"{label} card {idx} touches top edge")
+            self.assertLessEqual(cx + cw, canvas_w - 10, f"{label} card {idx} exceeds right margin")
+            self.assertLessEqual(cy + ch, canvas_h - 10, f"{label} card {idx} exceeds bottom margin")
+            self.assertGreater(cw, 40)
+            self.assertGreater(ch, 40)
+            # Inner photo rect strictly inside card with thicker bottom Polaroid chin
+            top_b = py - cy
+            bot_b = (cy + ch) - (py + ph)
+            left_b = px - cx
+            right_b = (cx + cw) - (px + pw)
+            self.assertGreaterEqual(top_b, 4)
+            self.assertGreaterEqual(left_b, 4)
+            self.assertGreaterEqual(right_b, 4)
+            self.assertGreater(bot_b, top_b, f"{label} card {idx} should have a taller bottom chin")
+            self.assertEqual(pw % 2, 0)
+            self.assertEqual(ph % 2, 0)
+
+        for i in range(len(slots)):
+            x1, y1, w1, h1 = slots[i]["card"]
+            r1, b1 = x1 + w1, y1 + h1
+            for j in range(i + 1, len(slots)):
+                x2, y2, w2, h2 = slots[j]["card"]
+                r2, b2 = x2 + w2, y2 + h2
+                ox = min(r1, r2) - max(x1, x2)
+                oy = min(b1, b2) - max(y1, y2)
+                self.assertFalse(ox > 0 and oy > 0, f"{label}: cards {i} and {j} overlap ({slots[i]}, {slots[j]})")
+
+    def test_photo_wall_geometry_all_orientations_and_counts(self):
+        configs = [
+            (1920, 1080),
+            (1080, 1920),
+            (1024, 768),
+            (768, 1024),
+        ]
+        aspect_sets = [
+            [0.75],
+            [1.333],
+            [0.75, 0.75],
+            [1.45, 0.75],
+            [1.45, 1.50],
+            [0.75, 0.75, 0.75],
+            [0.75, 1.45, 0.75],
+            [1.45, 1.45, 0.75],
+            [1.50, 1.33, 1.60],
+        ]
+        for cw, ch in configs:
+            for aspects in aspect_sets:
+                for variant in range(4):
+                    slots = PhotoManager.compute_photo_wall_cards(cw, ch, aspects, variant=variant)
+                    self._assert_photo_wall_invariants(
+                        slots, cw, ch, len(aspects), f"{cw}x{ch} aspects={aspects} v={variant}"
+                    )
+        # Never exceeds max 3 photos even if >3 aspects passed
+        capped = PhotoManager.compute_photo_wall_cards(1920, 1080, [0.75, 0.75, 0.75, 1.33, 1.33], variant=0)
+        self._assert_photo_wall_invariants(capped, 1920, 1080, 3, "capped-3")
+
+    def test_photo_wall_date_formatting_and_slide_dispatch_and_dedup(self):
+        self.assertEqual(PhotoManager.format_photo_wall_date(0), ("", ""))
+        self.assertEqual(PhotoManager.format_photo_wall_date(900000000), ("", ""))
+        d_ms = PhotoManager.format_photo_wall_date(1528833600000)  # 2018-06-12 UTC
+        self.assertEqual(d_ms[1], "2018")
+        self.assertIn("JUN", d_ms[0])
+        d_sec = PhotoManager.format_photo_wall_date(1559476800)  # 2019-06-02 UTC
+        self.assertEqual(d_sec[1], "2019")
+        self.assertIn("JUN", d_sec[0])
+
+        # Landscape & portrait screens both compose photo-wall (never randomly bypass to single)
+        for sw, sh in ((1920, 1080), (1080, 1920)):
+            pm = PhotoManager(sw, sh, album_url="demo", landscape_mode="photo-wall", auto_refresh=False)
+            pm.photo_sources = [f"https://lh3.googleusercontent.com/img{i}=w1920-h1080" for i in range(6)]
+            pm._item_added_ts = {f"https://lh3.googleusercontent.com/img{i}": 1528833600000 for i in range(6)}
+
+            def fake_download(url):
+                im = FakeImage(900, 1200) if "1" in url or "3" in url else FakeImage(1200, 900)
+                im._source_url = url
+                mp4 = "/dev/shm/v.mp4" if "2" in url else None
+                return (im, mp4)
+
+            pm._download_media_item = fake_download
+            for _ in range(3):
+                canvas, vids = pm._build_next_slide()
+                self.assertIsNotNone(canvas)
+                self.assertEqual((canvas.width, canvas.height), (sw, sh))
+                for v in vids:
+                    self.assertEqual(v["inset"], 0)
+
+        # Single-photo album should yield 1 print card cleanly (not duplicate same photo 3x)
+        pm1 = PhotoManager(1920, 1080, album_url="demo", landscape_mode="photo-wall", auto_refresh=False)
+        pm1.photo_sources = ["https://lh3.googleusercontent.com/onlyone=w1920-h1080"]
+        only_img = FakeImage(1200, 900)
+        only_img._source_url = pm1.photo_sources[0]
+        pm1._download_media_item = lambda _u: (only_img, None)
+        called_counts = []
+        orig_render = pm1._render_photo_wall_slide
+        def spy_render(items_with_dates, w, h, variant=None):
+            called_counts.append(len(items_with_dates))
+            return orig_render(items_with_dates, w, h, variant=variant)
+        pm1._render_photo_wall_slide = spy_render
+        pm1._compose_photo_wall(first_item=(only_img, None))
+        self.assertEqual(called_counts, [1])
+
+    def test_photo_wall_pil_pixel_fidelity(self):
+        if not PIL_AVAILABLE or Image is None:
+            return
+        imgs = [
+            (Image.new("RGB", (900, 1200), (40, 90, 150)), ("12 JUN", "2018")),
+            (Image.new("RGB", (900, 1200), (150, 70, 50)), ("24 AUG", "2018")),
+            (Image.new("RGB", (900, 1200), (60, 130, 80)), ("02 JUN", "2019")),
+        ]
+        canvas, rects = PhotoManager._render_photo_wall_slide(imgs, 1920, 1080, variant=0)
+        self.assertEqual(canvas.size, (1920, 1080))
+        self.assertEqual(len(rects), 3)
+        # Light matte gallery wall in corners (high luminance > 195)
+        tl = canvas.getpixel((8, 8))
+        tr = canvas.getpixel((1910, 8))
+        self.assertGreater(sum(tl) / 3.0, 195)
+        self.assertGreater(sum(tr) / 3.0, 195)
+        # White mat above first inner photo rect
+        px0, py0, _, _ = rects[0]
+        mat_px = canvas.getpixel((px0 + 10, py0 - 8))
+        self.assertGreater(min(mat_px), 240)
+
+
 if __name__ == "__main__":
     unittest.main()

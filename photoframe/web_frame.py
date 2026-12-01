@@ -37,7 +37,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
+from typing import Any, Callable, Deque, Dict, List, Optional, Set, Tuple
 
 try:
     from PIL import Image, ImageDraw
@@ -2494,7 +2494,7 @@ class WebFrameController:
     Smart Dual-Region Weather endpoint (`/api/webframe/weather`).
     """
 
-    LEGACY_SAFE_STYLES = ("stack-2", "horiz-2p", "stack-3", "grid-trio", "bento-4")
+    LEGACY_SAFE_STYLES = ("stack-2", "horiz-2p", "stack-3", "grid-trio", "bento-4", "photo-wall")
 
     def __init__(
         self,
@@ -2983,6 +2983,44 @@ class WebFrameController:
                 pm.record_media_shown([str(getattr(first_img, "_source_url"))])
             return self._compose_single_for_size(pm, first_img, target_w, target_h, photo_fit)
 
+        if (style_override == "photo-wall") or (not style_override and landscape_mode == "photo-wall"):
+            if hasattr(pm, "_render_photo_wall_slide"):
+                max_prints = int(getattr(pm, "PHOTO_WALL_MAX_ITEMS", 3))
+                wall_imgs: List[Any] = [first_img]
+                seen_wall_urls: Set[str] = set()
+                first_src = str(getattr(first_img, "_source_url", "") or "")
+                if first_src:
+                    seen_wall_urls.add(pm._normalize_media_key(first_src) if hasattr(pm, "_normalize_media_key") else first_src)
+                for _ in range(6):
+                    if len(wall_imgs) >= max_prints:
+                        break
+                    cand = pop_more_fn()
+                    if cand is None:
+                        break
+                    csrc = str(getattr(cand, "_source_url", "") or "")
+                    ckey = (pm._normalize_media_key(csrc) if hasattr(pm, "_normalize_media_key") else csrc) if csrc else ""
+                    if ckey and ckey in seen_wall_urls:
+                        continue
+                    if ckey:
+                        seen_wall_urls.add(ckey)
+                    wall_imgs.append(cand)
+                if hasattr(pm, "record_media_shown"):
+                    shown_wall = [
+                        str(getattr(im, "_source_url", "") or "")
+                        for im in wall_imgs
+                        if im is not None and getattr(im, "_source_url", None)
+                    ]
+                    if shown_wall:
+                        pm.record_media_shown(shown_wall)
+                items_with_dates = []
+                for im in wall_imgs:
+                    src_u = str(getattr(im, "_source_url", "") or "")
+                    ts_val = pm._lookup_item_timestamp(src_u) if (src_u and hasattr(pm, "_lookup_item_timestamp")) else 0
+                    date_pair = pm.format_photo_wall_date(ts_val) if hasattr(pm, "format_photo_wall_date") else ("", "")
+                    items_with_dates.append((im, date_pair))
+                wall_canvas, _ = pm._render_photo_wall_slide(items_with_dates, target_w, target_h)
+                return wall_canvas
+
         if not style_override and landscape_mode in ("collage", "random", "auto"):
             if (is_horiz and is_first_land and random.random() < 0.25) or (
                 not is_horiz and not is_first_land and random.random() < 0.50
@@ -3081,6 +3119,7 @@ class WebFrameController:
             "sidebar-9": "grid-sidebar-9",
             "mondrian-8": "grid-mondrian-8",
             "grid-3-2-3": "grid-3-2-3",
+            "photo-wall": "photo-wall",
         }
         if landscape_mode in mode_map:
             mapped = mode_map[landscape_mode]

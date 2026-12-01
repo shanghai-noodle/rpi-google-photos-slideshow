@@ -954,6 +954,12 @@ window.addEventListener('load', () => {{
                 self.assertLessEqual(rep["overflowPx"], 0, f"{vp}/{tab} overflow: {rep}")
                 self.assertEqual(rep["offenderCount"], 0, f"{vp}/{tab} bleeding elements: {rep}")
 
+    def test_photo_wall_layout_option_and_six_language_i18n(self):
+        from photoframe.web_portal import WEB_PORTAL_HTML
+
+        self.assertIn('<option value="photo-wall" data-i18n="opt_layout_photo_wall">', WEB_PORTAL_HTML)
+        self.assertEqual(WEB_PORTAL_HTML.count("opt_layout_photo_wall:"), 6)
+
 
 if __name__ == "__main__":
     unittest.main()

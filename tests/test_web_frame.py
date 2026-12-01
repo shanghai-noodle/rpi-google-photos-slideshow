@@ -835,6 +835,27 @@ class TestWebFrameUnit(unittest.TestCase):
         self.app._process_web_actions()
         self.assertIsNone(self.app.web_frame.night_mode_override)
 
+    def test_photo_wall_web_frame_hd_and_legacy_rendering(self):
+        self.app.args.landscape_mode = "photo-wall"
+        self.app.photo_manager.landscape_mode = "photo-wall"
+        with mock.patch("photoframe.collage.PhotoManager._render_photo_wall_slide", return_value=(FakeTestImage(1024, 768), [])) as spy_pw:
+            jpg_hd, eff_hd, w_hd, h_hd = self.app.web_frame.compose_client_slide_jpeg(
+                client_id="pw_hd", req_w=1920, req_h=1080, query_profile="hd"
+            )
+            self.assertEqual(eff_hd, "hd")
+            self.assertEqual((w_hd, h_hd), (1920, 1080))
+            self.assertTrue(jpg_hd.startswith(b"\xff\xd8"))
+            self.assertEqual(spy_pw.call_count, 1)
+            self.assertLessEqual(len(spy_pw.call_args[0][0]), 3)
+
+            jpg_leg, eff_leg, w_leg, h_leg = self.app.web_frame.compose_client_slide_jpeg(
+                client_id="pw_leg", req_w=1024, req_h=768, query_profile="legacy"
+            )
+            self.assertEqual(eff_leg, "legacy")
+            self.assertEqual((w_leg, h_leg), (1024, 768))
+            self.assertTrue(jpg_leg.startswith(b"\xff\xd8"))
+            self.assertEqual(spy_pw.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

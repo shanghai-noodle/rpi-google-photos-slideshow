@@ -1405,6 +1405,7 @@ WEB_PORTAL_HTML = """<!DOCTYPE html>
                 <label for="cfg-layout" data-i18n="lbl_layout">Layout / Collage Style</label>
                 <select id="cfg-layout">
                   <option value="collage" data-i18n="opt_layout_collage">Collage Mix (All 9 Grids + Portrait Singles)</option>
+                  <option value="photo-wall" data-i18n="opt_layout_photo_wall">Google Photo Wall (Max 3 Prints)</option>
                   <option value="single" data-i18n="opt_layout_single">Single Full-Screen Only</option>
                   <option value="trio" data-i18n="opt_layout_trio">Grid Trio (1 Landscape + 2 Portraits)</option>
                   <option value="classic-5" data-i18n="opt_layout_classic5">Grid Classic 5 (1 Hero + 2P + 2L)</option>
@@ -1882,6 +1883,7 @@ const I18N = {
     lbl_language: "Language",
     lbl_layout: "Layout / Collage Style",
     opt_layout_collage: "Collage Mix (All 9 Grids + Portrait Singles)",
+    opt_layout_photo_wall: "Google Photo Wall (Max 3 Prints)",
     opt_layout_single: "Single Full-Screen Only",
     opt_layout_trio: "Grid Trio (1 Landscape + 2 Portraits)",
     opt_layout_classic5: "Grid Classic 5 (1 Hero + 2P + 2L)",
@@ -2098,6 +2100,7 @@ const I18N = {
     lbl_language: "界面语言",
     lbl_layout: "幻灯片 / 拼图样式",
     opt_layout_collage: "智能拼图混排（全部 9 种网格 + 竖屏特写）",
+    opt_layout_photo_wall: "Google 照片墙（最多 3 张拍立得相片）",
     opt_layout_single: "仅单张全屏播放",
     opt_layout_trio: "三宫格 Trio（1 横 + 2 竖）",
     opt_layout_classic5: "经典五宫格（1 主图 + 2 竖 + 2 横）",
@@ -2314,6 +2317,7 @@ const I18N = {
     lbl_language: "表示言語",
     lbl_layout: "レイアウト / コラージュ",
     opt_layout_collage: "コラージュミックス（全9種グリッド + 縦画面シングル）",
+    opt_layout_photo_wall: "Google フォトウォール（最大3枚プリント）",
     opt_layout_single: "シングル全画面のみ",
     opt_layout_trio: "Grid Trio（横1 + 縦2）",
     opt_layout_classic5: "Grid Classic 5（メイン1 + 縦2 + 横2）",
@@ -2530,6 +2534,7 @@ const I18N = {
     lbl_language: "언어",
     lbl_layout: "레이아웃 / 콜라주 스타일",
     opt_layout_collage: "콜라주 믹스 (9개 그리드 전체 + 세로 전체화면)",
+    opt_layout_photo_wall: "Google 포토 월 (최대 3장 인화 사진)",
     opt_layout_single: "단일 전체화면만 표시",
     opt_layout_trio: "Grid Trio (가로 1 + 세로 2)",
     opt_layout_classic5: "Grid Classic 5 (메인 1 + 세로 2 + 가로 2)",
@@ -2746,6 +2751,7 @@ const I18N = {
     lbl_language: "Idioma",
     lbl_layout: "Estilo de Diseño / Collage",
     opt_layout_collage: "Mezcla de Collages (9 Cuadrículas + Verticales)",
+    opt_layout_photo_wall: "Muro de Fotos Google (Máx. 3 Fotos)",
     opt_layout_single: "Solo Pantalla Completa Individual",
     opt_layout_trio: "Grid Trio (1 Horizontal + 2 Verticales)",
     opt_layout_classic5: "Grid Classic 5 (1 Principal + 2V + 2H)",
@@ -2962,6 +2968,7 @@ const I18N = {
     lbl_language: "Sprache",
     lbl_layout: "Layout / Collagen-Stil",
     opt_layout_collage: "Collagen-Mix (Alle 9 Raster + Hochformat)",
+    opt_layout_photo_wall: "Google Fotowand (Max. 3 Abzüge)",
     opt_layout_single: "Nur Einzelbild-Vollbild",
     opt_layout_trio: "Grid Trio (1 Quer + 2 Hoch)",
     opt_layout_classic5: "Grid Classic 5 (1 Hauptbild + 2H + 2Q)",
