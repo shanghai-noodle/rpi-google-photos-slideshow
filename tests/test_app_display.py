@@ -604,6 +604,151 @@ class TestAppDisplayRotationAndNightMode(unittest.TestCase):
         self.assertEqual(pm.language, "ja")
         self.assertEqual(len(adv_calls), 1)
 
+    def test_all_configurations_video_never_bleeds_out_of_tile_or_screen(self):
+        import re
+
+        grid_styles = (
+            "horiz-2p", "stack-2", "stack-3", "bento-4", "grid-trio",
+            "grid-classic-5", "grid-mosaic-7", "grid-sidebar-9", "grid-mondrian-8", "grid-3-2-3",
+        )
+        screen_sizes = ((1920, 1080), (1920, 1200), (1280, 720), (800, 480))
+        rotations = (0, 90, 180, 270)
+        profiles = ("standard", "lowmem")
+
+        for sw_scr, sh_scr in screen_sizes:
+            for rot in rotations:
+                cw, ch = (sh_scr, sw_scr) if rot in (90, 270) else (sw_scr, sh_scr)
+                for prof_name in profiles:
+                    _, hw_prof = detect_hardware_profile(prof_name)
+                    args = parse_args([
+                        "--album", "demo",
+                        "--rotate", str(rot),
+                        "--width", str(sw_scr),
+                        "--height", str(sh_scr),
+                        "--web-port", "0",
+                    ])
+                    app = SlideshowApp(args, hw_profile=hw_prof, config_store=self.store)
+                    app.canvas_w = cw
+                    app.canvas_h = ch
+                    app.screen_w = sw_scr
+                    app.screen_h = sh_scr
+                    pm = PhotoManager(cw, ch, album_url="demo", auto_refresh=False, hw_profile=hw_prof)
+
+                    # 1. All 10 grid templates
+                    for style in grid_styles:
+                        cells = pm._get_grid_template_cells(style)
+                        self.assertGreater(len(cells), 0)
+                        for idx, (cx, cy, cell_w, cell_h) in enumerate(cells):
+                            self.assertGreaterEqual(cx, 14)
+                            self.assertGreaterEqual(cy, 14)
+                            self.assertLessEqual(cx + cell_w, cw - 14)
+                            self.assertLessEqual(cy + cell_h, ch - 14)
+                            for j in range(idx + 1, len(cells)):
+                                ox, oy, ow, oh = cells[j]
+                                self.assertTrue(
+                                    (cx + cell_w <= ox) or (ox + ow <= cx)
+                                    or (cy + cell_h <= oy) or (oy + oh <= cy),
+                                    f"Overlap in {style} at {cw}x{ch}",
+                                )
+
+                            inset = 2 if (cell_w > 8 and cell_h > 8) else 0
+                            vx = cx + inset
+                            vy = cy + inset
+                            vw = max(2, ((cell_w - 2 * inset) // 2) * 2) if inset else max(2, (cell_w // 2) * 2)
+                            vh = max(2, ((cell_h - 2 * inset) // 2) * 2) if inset else max(2, (cell_h // 2) * 2)
+                            self.assertGreaterEqual(vx, cx + inset)
+                            self.assertGreaterEqual(vy, cy + inset)
+                            self.assertLessEqual(vx + vw, cx + cell_w - inset)
+                            self.assertLessEqual(vy + vh, cy + cell_h - inset)
+
+                            sx, sy, sw, sh, vf = app._map_canvas_rect_to_screen(vx, vy, vw, vh, inset=inset)
+                            dw, dh = app._video_decode_size
+                            self.assertGreater(sw, 0)
+                            self.assertGreater(sh, 0)
+                            self.assertGreaterEqual(sx, 0)
+                            self.assertGreaterEqual(sy, 0)
+                            self.assertLessEqual(sx + sw, sw_scr)
+                            self.assertLessEqual(sy + sh, sh_scr)
+                            if prof_name == "standard":
+                                self.assertEqual((dw, dh), (sw, sh))
+                            expected_crop = (dh, dw) if rot in (90, 270) else (dw, dh)
+                            m = re.search(r"crop=(\d+):(\d+):", vf)
+                            self.assertIsNotNone(m, f"Missing crop in {vf}")
+                            self.assertEqual((int(m.group(1)), int(m.group(2))), expected_crop)
+
+                    # 2. Photo Wall mode (2 & 3 cards, tilted on standard / upright on lowmem)
+                    for count in (2, 3):
+                        aspects = [0.75, 1.45, 0.75][:count]
+                        tilts = PhotoManager.pick_photo_wall_tilts(count, 2, None, 0.0) if prof_name == "standard" else (0.0,) * count
+                        slots = PhotoManager.compute_photo_wall_cards(cw, ch, aspects, 0, tilts=tilts)
+                        for slot in slots:
+                            geom = PhotoManager.compute_photo_wall_video_geometry(slot, cw, ch)
+                            bx, by, bw, bh = geom["bbox"]
+                            sx, sy, sw, sh, vf = app._map_canvas_rect_to_screen(
+                                bx, by, bw, bh,
+                                tilt_deg=geom["tilt_deg"],
+                                photo_size=geom["photo_size"],
+                            )
+                            dw, dh = app._video_decode_size
+                            self.assertGreater(sw, 0)
+                            self.assertGreater(sh, 0)
+                            self.assertGreaterEqual(sx, 0)
+                            self.assertGreaterEqual(sy, 0)
+                            self.assertLessEqual(sx + sw, sw_scr)
+                            self.assertLessEqual(sy + sh, sh_scr)
+                            if prof_name == "standard" and abs(geom["tilt_deg"]) > 1e-4:
+                                self.assertIn("rotate=", vf)
+                                expected_rot_out = (dh, dw) if rot in (90, 270) else (dw, dh)
+                                m_rot = re.search(r"rotate=[^:]+:ow=(\d+):oh=(\d+):", vf)
+                                self.assertIsNotNone(m_rot)
+                                self.assertEqual((int(m_rot.group(1)), int(m_rot.group(2))), expected_rot_out)
+
+                    # 3. Single photo mode (cover & contain/contain-blur letterbox)
+                    single_rects = [(0, 0, cw, ch)]
+                    for ar in (16 / 9, 9 / 16, 4 / 3):
+                        iw, ih = int(round(1000 * ar)), 1000
+                        sc = min(cw / iw, ch / ih)
+                        fw = min(cw, max(2, (int(round(iw * sc)) // 2) * 2))
+                        fh = min(ch, max(2, (int(round(ih * sc)) // 2) * 2))
+                        single_rects.append(((cw - fw) // 2, (ch - fh) // 2, fw, fh))
+                    for vx, vy, vw, vh in single_rects:
+                        sx, sy, sw, sh, vf = app._map_canvas_rect_to_screen(vx, vy, vw, vh, inset=0)
+                        dw, dh = app._video_decode_size
+                        self.assertGreater(sw, 0)
+                        self.assertGreater(sh, 0)
+                        self.assertGreaterEqual(sx, 0)
+                        self.assertGreaterEqual(sy, 0)
+                        self.assertLessEqual(sx + sw, sw_scr)
+                        self.assertLessEqual(sy + sh, sh_scr)
+                        expected_crop = (dh, dw) if rot in (90, 270) else (dw, dh)
+                        m = re.search(r"crop=(\d+):(\d+):", vf)
+                        self.assertIsNotNone(m)
+                        self.assertEqual((int(m.group(1)), int(m.group(2))), expected_crop)
+
+    def test_wake_from_night_mode_renders_before_starting_videos(self):
+        _, std_prof = detect_hardware_profile("standard")
+        args = parse_args(["--album", "demo", "--web-port", "0"])
+        app = SlideshowApp(args, hw_profile=std_prof, config_store=self.store)
+        app.current_video_list = [{"mp4_path": "/tmp/v.mp4", "rect": (14, 14, 400, 300)}]
+
+        events = []
+        app.render_frame = lambda: events.append("render_frame")
+        app.start_slide_videos = lambda vids: events.append("start_slide_videos")
+
+        # 1. Explicit wake action
+        app.is_night_mode = True
+        app._web_action_queue.append(("wake", None))
+        app._process_web_actions()
+        self.assertEqual(events, ["render_frame", "start_slide_videos"])
+
+        # 2. toggle_night waking from Night Mode
+        events.clear()
+        app.is_night_mode = True
+        app._web_action_queue.append(("toggle_night", None))
+        app._process_web_actions()
+        self.assertFalse(app.is_night_mode)
+        self.assertEqual(events, ["render_frame", "start_slide_videos"])
+
 
 if __name__ == "__main__":
     unittest.main()

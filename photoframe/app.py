@@ -1031,6 +1031,12 @@ class SlideshowApp:
                 vx, vy, vw, vh, centering=centering, inset=inset,
                 tilt_deg=tilt_deg, photo_size=photo_size,
             )
+            if sw <= 0 or sh <= 0 or sx < 0 or sy < 0 or (sx + sw) > self.screen_w or (sy + sh) > self.screen_h:
+                logger.warning(
+                    "Skipping out-of-bounds video tile (%d,%d,%dx%d -> %d,%d,%dx%d) on %dx%d screen.",
+                    vx, vy, vw, vh, sx, sy, sw, sh, self.screen_w, self.screen_h,
+                )
+                continue
             fw, fh = self._video_decode_size or (sw, sh)
             self._video_screen_rect = (sx, sy, sw, sh)
             self._last_video_canvas_rect = (vx, vy, vw, vh)
@@ -2109,8 +2115,14 @@ class SlideshowApp:
                     self.screen.blit(self._base_screen_surf, (sx, sy), tile_rect)
                 else:
                     self.screen.blit(vid_surf, (sx, sy))
-                    if self._video_fg_overlay_surf is not None:
-                        self.screen.blit(self._video_fg_overlay_surf, (sx, sy))
+                    if self._video_frame_mask_surf is not None or self._video_fg_overlay_surf is not None:
+                        if self._video_frame_mask_surf is not None:
+                            self.screen.blit(self._video_frame_mask_surf, (sx, sy))
+                        if self._video_fg_overlay_surf is not None:
+                            self.screen.blit(self._video_fg_overlay_surf, (sx, sy))
+                    else:
+                        for stamp_surf, stamp_pos in self._video_corner_stamps:
+                            self.screen.blit(stamp_surf, stamp_pos)
                     if overlay_overlaps:
                         self._draw_demo_setup_pill(self.screen, apply_rotation=self.rotation)
 
@@ -2472,6 +2484,7 @@ class SlideshowApp:
                 self.is_night_mode = False
                 self.last_slide_switch = time.time()
                 self.full_redraw_needed = True
+                self.render_frame()
                 if self.current_video_list:
                     self.start_slide_videos(self.current_video_list)
             elif action == "sleep":
@@ -2484,8 +2497,10 @@ class SlideshowApp:
                 self.full_redraw_needed = True
                 if self.is_night_mode:
                     self.stop_video_playback()
-                elif self.current_video_list:
-                    self.start_slide_videos(self.current_video_list)
+                else:
+                    self.render_frame()
+                    if self.current_video_list:
+                        self.start_slide_videos(self.current_video_list)
             elif action == "next":
                 self.is_night_mode = False
                 self.advance_slide()
@@ -3091,16 +3106,8 @@ def main():
         app.is_running = False
 
     def _wake_handler(signum, frame):
-        app.is_night_mode = not app.is_night_mode
-        app.last_slide_switch = time.time()
-        app.full_redraw_needed = True
-        if app.is_night_mode:
-            app.stop_video_playback()
-            logger.info("🌙 Night Mode enabled via SIGUSR1.")
-        else:
-            logger.info("☀️ Screen woken from Night Mode via SIGUSR1.")
-            if app.current_video_list:
-                app.start_slide_videos(app.current_video_list)
+        app._web_action_queue.append(("toggle_night", None))
+        logger.info("SIGUSR1 received; queued Night Mode toggle.")
 
     def _test_videos_handler(signum, frame):
         app.is_night_mode = False
