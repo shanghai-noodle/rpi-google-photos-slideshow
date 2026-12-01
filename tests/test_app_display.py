@@ -143,6 +143,27 @@ class TestAppDisplayRotationAndNightMode(unittest.TestCase):
         self.assertIsNone(app0._latest_video_frame)
         self.assertFalse(app0._video_eof)
 
+        # Tilted Photo Wall video mapping: FFmpeg rotate filter + proportional AABB scaling on low-edge profiles
+        sx_t, sy_t, sw_t, sh_t, vf_t = app0._map_canvas_rect_to_screen(
+            100, 100, 540, 700, centering=(0.50, 0.38), tilt_deg=3.5, photo_size=(500, 660)
+        )
+        self.assertEqual((sx_t, sy_t, sw_t, sh_t), (100, 100, 540, 700))
+        self.assertIn("rotate=", vf_t)
+        self.assertIn("ow=540:oh=700", vf_t)
+
+        _, _, _, _, vf90_t = app90._map_canvas_rect_to_screen(
+            100, 100, 540, 700, tilt_deg=3.5, photo_size=(500, 660)
+        )
+        self.assertIn("rotate=", vf90_t)
+        self.assertLess(vf90_t.index("rotate="), vf90_t.index("transpose=2"))
+
+        app_low = SlideshowApp(parse_args(["--rotate", "0"]), hw_profile=HARDWARE_PROFILES["lowmem"], config_store=self.store)
+        _, _, _, _, vflow_t = app_low._map_canvas_rect_to_screen(
+            100, 100, 540, 700, tilt_deg=3.5, photo_size=(500, 660)
+        )
+        self.assertIn("scale=342:452:force_original_aspect_ratio=increase", vflow_t)
+        self.assertIn("ow=370:oh=480", vflow_t)
+
     def test_night_mode_schedule_parsing_and_overnight_evaluation(self):
         """
         Verifies `_parse_time_str` (both 24-hour and AM/PM formats) and `is_within_night_schedule`

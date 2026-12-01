@@ -959,6 +959,24 @@ window.addEventListener('load', () => {{
 
         self.assertIn('<option value="photo-wall" data-i18n="opt_layout_photo_wall">', WEB_PORTAL_HTML)
         self.assertEqual(WEB_PORTAL_HTML.count("opt_layout_photo_wall:"), 6)
+        self.assertIn('id="cfg-photo-wall-bg"', WEB_PORTAL_HTML)
+        self.assertEqual(WEB_PORTAL_HTML.count("lbl_photo_wall_bg:"), 6)
+        self.assertEqual(WEB_PORTAL_HTML.count("opt_pw_bg_rich:"), 6)
+
+        from photoframe.fleet import SHARED_SETTINGS_KEYS
+        self.assertIn("photo_wall_bg", SHARED_SETTINGS_KEYS)
+
+        app = SlideshowApp(parse_args([]), hw_profile=HARDWARE_PROFILES["standard"], config_store=self.store)
+        app.update_and_persist_settings({"landscape_mode": "photo-wall", "photo_wall_bg": "rich"})
+        app._process_web_actions()
+        self.assertEqual(app.args.photo_wall_bg, "rich")
+        self.assertEqual(app.get_current_settings_dict().get("photo_wall_bg"), "rich")
+        self.assertEqual(self.store.get_settings().get("photo_wall_bg"), "rich")
+        app.update_and_persist_settings({"photo_wall_bg": "invalid-mode"})
+        app._process_web_actions()
+        self.assertEqual(app.args.photo_wall_bg, "rich")
+        from photoframe.collage import PhotoManager
+        self.assertEqual(PhotoManager.normalize_photo_wall_bg("invalid-mode"), "auto")
 
 
 if __name__ == "__main__":

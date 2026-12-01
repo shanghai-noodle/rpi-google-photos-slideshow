@@ -28,10 +28,10 @@ except ImportError:
     PYGAME_AVAILABLE = False
 
 try:
-    from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
+    from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
     PIL_AVAILABLE = True
 except ImportError:
-    Image = ImageDraw = ImageEnhance = ImageFilter = ImageFont = ImageOps = None
+    Image = ImageChops = ImageDraw = ImageEnhance = ImageFilter = ImageFont = ImageOps = None
     PIL_AVAILABLE = False
 
 from .gphotos import GooglePhotosMixin
@@ -61,7 +61,8 @@ class PhotoManager(GooglePhotosMixin):
     PHOTO_WALL_CARD_STAGGER_MS = 220
     PHOTO_WALL_CARD_DURATION_MS = 700
     PHOTO_WALL_MAX_TILT_DEG = 5.5
-    PHOTO_WALL_BG_PATTERNS = (
+    PHOTO_WALL_BG_MODES = ("auto", "bright", "rich")
+    PHOTO_WALL_BG_PATTERNS_BRIGHT = (
         "sunlit-bokeh",
         "leaf-dapple",
         "pastel-terrazzo",
@@ -69,6 +70,15 @@ class PhotoManager(GooglePhotosMixin):
         "nordic-waves",
         "photo-aura",
     )
+    PHOTO_WALL_BG_PATTERNS_RICH = (
+        "warm-oak",
+        "woven-linen",
+        "terracotta-sunset",
+        "twilight-bokeh",
+        "forest-canopy",
+        "deep-photo-aura",
+    )
+    PHOTO_WALL_BG_PATTERNS = PHOTO_WALL_BG_PATTERNS_BRIGHT + PHOTO_WALL_BG_PATTERNS_RICH
     PHOTO_WALL_TILT_PRESETS_3 = (
         (-3.6, 1.4, -2.8),
         (2.8, -3.2, 2.2),
@@ -110,6 +120,7 @@ class PhotoManager(GooglePhotosMixin):
         on_album_connected: Optional[Any] = None,
         album_urls: Optional[List[str]] = None,
         language: str = "en",
+        photo_wall_bg: str = "auto",
     ):
         self.target_w = target_w
         self.target_h = target_h
@@ -133,6 +144,7 @@ class PhotoManager(GooglePhotosMixin):
         self.photo_fit = photo_fit
         self.landscape_mode = landscape_mode
         self.language = str(language or "en").strip().lower() or "en"
+        self.photo_wall_bg = self.normalize_photo_wall_bg(photo_wall_bg)
         self.video_mode = video_mode if shutil.which("ffmpeg") else ("skip" if video_mode == "play" else video_mode)
         self.max_video_seconds = max(3.0, float(max_video_seconds))
         self._resync_interval = max(0.0, resync_hours * 3600.0)
@@ -1419,8 +1431,25 @@ class PhotoManager(GooglePhotosMixin):
 
         return resolved
 
+    @classmethod
+    def normalize_photo_wall_bg(cls, mode: Any) -> str:
+        s = str(mode or "auto").strip().lower()
+        return s if s in cls.PHOTO_WALL_BG_MODES else "auto"
+
+    @classmethod
+    def pick_photo_wall_bg_pattern(cls, bg_mode: str = "auto", rng: Optional[Any] = None) -> str:
+        mode = cls.normalize_photo_wall_bg(bg_mode)
+        if mode == "bright":
+            pool = cls.PHOTO_WALL_BG_PATTERNS_BRIGHT
+        elif mode == "rich":
+            pool = cls.PHOTO_WALL_BG_PATTERNS_RICH
+        else:
+            pool = cls.PHOTO_WALL_BG_PATTERNS
+        chooser = rng.choice if rng is not None else random.choice
+        return chooser(pool)
+
     @staticmethod
-    def _extract_photo_wall_aura_colors(images: List[Any]) -> List[Tuple[int, int, int]]:
+    def _extract_photo_wall_aura_colors(images: List[Any], rich: bool = False) -> List[Tuple[int, int, int]]:
         palette: List[Tuple[int, int, int]] = []
         if PIL_AVAILABLE and Image:
             for im in (images or [])[:3]:
@@ -1430,11 +1459,18 @@ class PhotoManager(GooglePhotosMixin):
                     tiny = im.convert("RGB").resize((12, 12), Image.Resampling.BILINEAR)
                     pxs = list(tiny.getdata())
                     best = max(pxs, key=lambda c: max(c) - min(c) + (sum(c) // 18))
-                    pastel = tuple(int(round(176 + (ch / 255.0) * 70)) for ch in best)
-                    palette.append(pastel)  # type: ignore[arg-type]
+                    if rich:
+                        toned = tuple(int(round(42 + (ch / 255.0) * 118)) for ch in best)
+                    else:
+                        toned = tuple(int(round(145 + (ch / 255.0) * 95)) for ch in best)
+                    palette.append(toned)  # type: ignore[arg-type]
                 except Exception:
                     pass
-        defaults = [(244, 214, 198), (198, 224, 236), (222, 234, 206), (236, 214, 236)]
+        defaults = (
+            [(138, 82, 98), (58, 102, 132), (148, 102, 62), (72, 114, 88)]
+            if rich
+            else [(246, 196, 174), (168, 212, 232), (192, 224, 178), (222, 188, 232)]
+        )
         while len(palette) < 4:
             palette.append(defaults[len(palette) % len(defaults)])
         return palette[:4]
@@ -1447,16 +1483,18 @@ class PhotoManager(GooglePhotosMixin):
         pattern: Optional[str] = None,
         seed: Optional[int] = None,
         source_images: Optional[List[Any]] = None,
+        bg_mode: str = "auto",
     ) -> Any:
         """
-        Generates a lively, bright gallery wall backdrop from 6 unfocused (Gaussian-blurred)
-        procedural patterns so crisp white Polaroids pop without harsh visual clutter.
+        Generates an unfocused (Gaussian-blurred) gallery wall backdrop from 12 procedural
+        patterns (6 vivid bright gallery tones and 6 rich/moody warm/dark textures) so
+        crisp white Polaroids stand out cleanly.
         """
         if not PIL_AVAILABLE or not Image:
             return None
         try:
-            chosen = pattern if pattern in cls.PHOTO_WALL_BG_PATTERNS else random.choice(cls.PHOTO_WALL_BG_PATTERNS)
             rng = random.Random(seed if seed is not None else random.randint(1, 999999))
+            chosen = pattern if pattern in cls.PHOTO_WALL_BG_PATTERNS else cls.pick_photo_wall_bg_pattern(bg_mode, rng)
             scale_base = 320
             if target_w >= target_h:
                 tw = scale_base
@@ -1465,48 +1503,49 @@ class PhotoManager(GooglePhotosMixin):
                 th = scale_base
                 tw = max(80, int(round(scale_base * (target_w / float(max(1, target_h))))))
 
-            bg = Image.new("RGBA", (tw, th), (244, 242, 237, 255))
+            bg = Image.new("RGBA", (tw, th), (244, 240, 234, 255))
             draw = ImageDraw.Draw(bg, "RGBA")
+            is_rich = chosen in cls.PHOTO_WALL_BG_PATTERNS_RICH
 
             if chosen == "sunlit-bokeh":
                 for y in range(th):
                     t = y / float(max(1, th - 1))
-                    draw.line([(0, y), (tw, y)], fill=(int(249 - 10 * t), int(245 - 10 * t), int(238 - 9 * t), 255))
+                    draw.line([(0, y), (tw, y)], fill=(int(248 - 16 * t), int(238 - 16 * t), int(222 - 14 * t), 255))
                 colors = [
-                    (255, 224, 172, 115),
-                    (250, 202, 192, 105),
-                    (192, 226, 234, 110),
-                    (224, 236, 196, 105),
-                    (255, 246, 212, 140),
+                    (255, 200, 128, 165),
+                    (246, 172, 158, 155),
+                    (148, 206, 224, 160),
+                    (198, 222, 156, 155),
+                    (255, 232, 168, 175),
                 ]
-                draw.polygon([(int(tw * 0.08), 0), (int(tw * 0.56), 0), (int(tw * 0.92), th), (int(tw * 0.42), th)], fill=(255, 250, 234, 95))
-                for i in range(18):
-                    rad = rng.randint(18, 54)
+                draw.polygon([(int(tw * 0.08), 0), (int(tw * 0.56), 0), (int(tw * 0.92), th), (int(tw * 0.42), th)], fill=(255, 244, 210, 125))
+                for i in range(20):
+                    rad = rng.randint(18, 56)
                     cx, cy = rng.randint(-15, tw + 15), rng.randint(-15, th + 15)
                     draw.ellipse((cx - rad, cy - rad, cx + rad, cy + rad), fill=colors[i % len(colors)])
-                blur_r = 12
+                blur_r = 9
             elif chosen == "leaf-dapple":
                 for y in range(th):
                     t = y / float(max(1, th - 1))
-                    draw.line([(0, y), (tw, y)], fill=(int(248 - 7 * t), int(250 - 7 * t), int(244 - 7 * t), 255))
-                draw.polygon([(0, 0), (int(tw * 0.48), 0), (int(tw * 0.85), th), (int(tw * 0.25), th)], fill=(255, 250, 232, 120))
-                leaf_cols = [(192, 222, 196, 95), (210, 230, 192, 95), (186, 218, 200, 95), (248, 236, 198, 100)]
-                for i in range(20):
+                    draw.line([(0, y), (tw, y)], fill=(int(238 - 14 * t), int(246 - 14 * t), int(230 - 14 * t), 255))
+                draw.polygon([(0, 0), (int(tw * 0.48), 0), (int(tw * 0.85), th), (int(tw * 0.25), th)], fill=(252, 244, 204, 145))
+                leaf_cols = [(152, 204, 162, 150), (184, 216, 154, 150), (144, 198, 174, 150), (242, 220, 156, 155)]
+                for i in range(22):
                     cx, cy = rng.randint(-20, tw + 20), rng.randint(-20, th + 20)
-                    rx = rng.randint(20, 50)
+                    rx = rng.randint(20, 52)
                     ry = int(rx * rng.uniform(0.45, 0.72))
                     draw.ellipse((cx - rx, cy - ry, cx + rx, cy + ry), fill=leaf_cols[i % len(leaf_cols)])
-                blur_r = 12
+                blur_r = 9
             elif chosen == "pastel-terrazzo":
-                draw.rectangle((0, 0, tw, th), fill=(248, 244, 238, 255))
+                draw.rectangle((0, 0, tw, th), fill=(244, 238, 228, 255))
                 chip_cols = [
-                    (236, 174, 154, 130),
-                    (242, 212, 148, 125),
-                    (172, 210, 192, 125),
-                    (176, 200, 230, 125),
-                    (234, 188, 204, 125),
+                    (226, 138, 114, 175),
+                    (234, 192, 106, 170),
+                    (132, 190, 166, 170),
+                    (138, 174, 218, 170),
+                    (218, 154, 182, 170),
                 ]
-                for i in range(32):
+                for i in range(34):
                     cx, cy = rng.randint(0, tw), rng.randint(0, th)
                     rad = rng.randint(12, 32)
                     verts = rng.randint(4, 6)
@@ -1517,49 +1556,117 @@ class PhotoManager(GooglePhotosMixin):
                         rr = rad * rng.uniform(0.7, 1.15)
                         pts.append((cx + math.cos(a) * rr, cy + math.sin(a) * rr))
                     draw.polygon(pts, fill=chip_cols[i % len(chip_cols)])
-                blur_r = 11
+                blur_r = 8
             elif chosen == "watercolor-bloom":
-                draw.rectangle((0, 0, tw, th), fill=(246, 247, 250, 255))
+                draw.rectangle((0, 0, tw, th), fill=(240, 242, 248, 255))
                 washes = [
-                    (250, 214, 206, 130),
-                    (214, 222, 246, 130),
-                    (206, 238, 224, 130),
-                    (250, 236, 200, 125),
-                    (234, 212, 242, 125),
+                    (244, 178, 166, 170),
+                    (176, 194, 238, 170),
+                    (166, 222, 198, 170),
+                    (246, 218, 156, 165),
+                    (216, 176, 232, 165),
                 ]
-                for i in range(12):
+                for i in range(14):
                     cx, cy = rng.randint(-30, tw + 30), rng.randint(-30, th + 30)
                     rx, ry = rng.randint(48, 108), rng.randint(42, 92)
                     draw.ellipse((cx - rx, cy - ry, cx + rx, cy + ry), fill=washes[i % len(washes)])
-                blur_r = 16
+                blur_r = 11
             elif chosen == "nordic-waves":
-                draw.rectangle((0, 0, tw, th), fill=(248, 244, 238, 255))
+                draw.rectangle((0, 0, tw, th), fill=(244, 238, 230, 255))
                 band_cols = [
-                    (242, 196, 174, 125),
-                    (188, 218, 216, 125),
-                    (246, 224, 176, 125),
-                    (204, 210, 234, 120),
+                    (234, 162, 134, 165),
+                    (144, 196, 194, 165),
+                    (238, 202, 132, 165),
+                    (168, 180, 224, 160),
                 ]
                 for idx_b, col in enumerate(band_cols):
-                    base_y = int(th * (0.16 + idx_b * 0.22))
+                    base_y = int(th * (0.14 + idx_b * 0.22))
                     pts = [(x, base_y + int(math.sin(x * 0.032 + idx_b * 1.4) * 26)) for x in range(-10, tw + 21, 16)]
-                    bh = rng.randint(28, 44)
+                    bh = rng.randint(30, 48)
                     draw.polygon(pts + [(x, y + bh) for (x, y) in reversed(pts)], fill=col)
-                blur_r = 12
-            else:  # photo-aura
-                aura = cls._extract_photo_wall_aura_colors(source_images or [])
-                draw.rectangle((0, 0, tw, th), fill=(242, 243, 246, 255))
+                blur_r = 9
+            elif chosen == "photo-aura":
+                aura = cls._extract_photo_wall_aura_colors(source_images or [], rich=False)
+                draw.rectangle((0, 0, tw, th), fill=(236, 238, 244, 255))
                 centers = [(0.18, 0.24), (0.82, 0.26), (0.28, 0.78), (0.78, 0.75)]
                 for i, (fx, fy) in enumerate(centers):
                     r, g, b = aura[i % len(aura)]
                     cx, cy = int(tw * fx), int(th * fy)
-                    rad = int(max(tw, th) * 0.34)
-                    draw.ellipse((cx - rad, cy - rad, cx + rad, cy + rad), fill=(r, g, b, 175))
-                blur_r = 18
+                    rad = int(max(tw, th) * 0.36)
+                    draw.ellipse((cx - rad, cy - rad, cx + rad, cy + rad), fill=(r, g, b, 195))
+                blur_r = 13
+            elif chosen == "warm-oak":
+                for y in range(th):
+                    t = y / float(max(1, th - 1))
+                    draw.line([(0, y), (tw, y)], fill=(int(138 - 34 * t), int(94 - 26 * t), int(60 - 18 * t), 255))
+                for i in range(10):
+                    gy = int(th * (i / 9.5))
+                    col = (178, 130, 86, 145) if (i % 2 == 0) else (72, 44, 24, 135)
+                    pts = [(x, gy + int(math.sin(x * 0.025 + i * 1.1) * 10)) for x in range(-10, tw + 21, 16)]
+                    bh = rng.randint(12, 22)
+                    draw.polygon(pts + [(x, y + bh) for (x, y) in reversed(pts)], fill=col)
+                draw.polygon([(0, 0), (int(tw * 0.55), 0), (int(tw * 0.90), th), (int(tw * 0.25), th)], fill=(255, 226, 172, 68))
+                blur_r = 7
+            elif chosen == "woven-linen":
+                draw.rectangle((0, 0, tw, th), fill=(168, 152, 134, 255))
+                for idx_r, y in enumerate(range(0, th, 12)):
+                    col = (198, 184, 166, 115) if (idx_r % 2 == 0) else (122, 106, 90, 115)
+                    draw.rectangle((0, y, tw, y + 6), fill=col)
+                for idx_c, x in enumerate(range(0, tw, 12)):
+                    col = (198, 184, 166, 105) if (idx_c % 2 == 0) else (122, 106, 90, 105)
+                    draw.rectangle((x, 0, x + 6, th), fill=col)
+                draw.ellipse((int(tw * 0.12), int(th * 0.12), int(tw * 0.88), int(th * 0.88)), fill=(224, 210, 192, 55))
+                blur_r = 5
+            elif chosen == "terracotta-sunset":
+                for y in range(th):
+                    t = y / float(max(1, th - 1))
+                    draw.line([(0, y), (tw, y)], fill=(int(184 - 56 * t), int(104 - 36 * t), int(76 - 10 * t), 255))
+                tcols = [(216, 126, 82, 160), (238, 182, 104, 145), (122, 72, 98, 145), (228, 150, 138, 130)]
+                for idx_b, col in enumerate(tcols):
+                    base_y = int(th * (0.18 + idx_b * 0.20))
+                    pts = [(x, base_y + int(math.sin(x * 0.028 + idx_b * 1.7) * 24)) for x in range(-10, tw + 21, 16)]
+                    draw.polygon(pts + [(x, y + 34) for (x, y) in reversed(pts)], fill=col)
+                for i in range(10):
+                    rad = rng.randint(24, 58)
+                    cx, cy = rng.randint(-20, tw + 20), rng.randint(-20, th + 20)
+                    draw.ellipse((cx - rad, cy - rad, cx + rad, cy + rad), fill=tcols[i % len(tcols)])
+                blur_r = 10
+            elif chosen == "twilight-bokeh":
+                for y in range(th):
+                    t = y / float(max(1, th - 1))
+                    draw.line([(0, y), (tw, y)], fill=(int(28 + 26 * t), int(38 + 4 * t), int(68 + 10 * t), 255))
+                bcols = [(255, 198, 110, 150), (88, 196, 214, 130), (178, 144, 236, 130), (238, 128, 148, 115)]
+                for i in range(20):
+                    rad = rng.randint(16, 48)
+                    cx, cy = rng.randint(-15, tw + 15), rng.randint(-15, th + 15)
+                    draw.ellipse((cx - rad, cy - rad, cx + rad, cy + rad), fill=bcols[i % len(bcols)])
+                blur_r = 9
+            elif chosen == "forest-canopy":
+                for y in range(th):
+                    t = y / float(max(1, th - 1))
+                    draw.line([(0, y), (tw, y)], fill=(int(40 - 14 * t), int(74 - 22 * t), int(56 - 14 * t), 255))
+                fcols = [(88, 138, 96, 155), (58, 106, 76, 145), (118, 156, 102, 135), (248, 224, 148, 135)]
+                for i in range(22):
+                    cx, cy = rng.randint(-20, tw + 20), rng.randint(-20, th + 20)
+                    rx = rng.randint(20, 50)
+                    ry = int(rx * rng.uniform(0.48, 0.78))
+                    draw.ellipse((cx - rx, cy - ry, cx + rx, cy + ry), fill=fcols[i % len(fcols)])
+                blur_r = 9
+            else:  # deep-photo-aura
+                aura = cls._extract_photo_wall_aura_colors(source_images or [], rich=True)
+                draw.rectangle((0, 0, tw, th), fill=(36, 42, 54, 255))
+                centers = [(0.18, 0.24), (0.82, 0.26), (0.28, 0.78), (0.78, 0.75)]
+                for i, (fx, fy) in enumerate(centers):
+                    r, g, b = aura[i % len(aura)]
+                    cx, cy = int(tw * fx), int(th * fy)
+                    rad = int(max(tw, th) * 0.36)
+                    draw.ellipse((cx - rad, cy - rad, cx + rad, cy + rad), fill=(r, g, b, 195))
+                blur_r = 14
 
             blurred = bg.convert("RGB").filter(ImageFilter.GaussianBlur(radius=blur_r))
-            # Lift toward airy matte gallery wall luminance so white Polaroid rims always pop (>= 198 avg)
-            blurred = Image.blend(Image.new("RGB", blurred.size, (248, 247, 245)), blurred, 0.60)
+            if not is_rich:
+                # Subtle 15% warm gallery lift so vivid patterns shine clearly while Polaroids still pop
+                blurred = Image.blend(Image.new("RGB", blurred.size, (248, 246, 242)), blurred, 0.85)
             resample = Image.Resampling.BILINEAR if hasattr(Image, "Resampling") else Image.BILINEAR
             return blurred.resize((target_w, target_h), resample)
         except Exception:
@@ -1624,6 +1731,135 @@ class PhotoManager(GooglePhotosMixin):
             cls._PHOTO_WALL_FONT_CACHE[cache_key] = font_obj
         return font_obj
 
+    @staticmethod
+    def _photo_wall_sprite_metrics(slot: Dict[str, Any]) -> Tuple[int, int, int, int, int]:
+        cx, cy, cw, ch = slot["card"]
+        px, py, _, _ = slot["photo"]
+        rel_px = px - cx
+        rel_py = py - cy
+        min_dim = min(cw, ch)
+        dx = max(4, int(round(min_dim * 0.015)))
+        dy = max(6, int(round(min_dim * 0.024)))
+        blur_r = max(4, int(round(min_dim * 0.026)))
+        pad_s = blur_r * 2 + max(dx, dy) + 6
+        return pad_s, cw + 2 * pad_s, ch + 2 * pad_s, rel_px, rel_py
+
+    def _supports_tilted_video(self) -> bool:
+        return (
+            int(self.hw_profile.get("video_max_edge", 1920)) >= 600
+            and "low-memory" not in str(self.hw_profile.get("name", "")).lower()
+        )
+
+    @classmethod
+    def compute_photo_wall_video_geometry(
+        cls,
+        slot: Dict[str, Any],
+        canvas_w: int,
+        canvas_h: int,
+    ) -> Dict[str, Any]:
+        """
+        Computes the screen-aligned canvas bounding box `(bx, by, bw, bh)` of a
+        Photo Wall card's rotated inner photo window, rotating around card center
+        (which differs from photo center due to the bottom Polaroid chin).
+        """
+        cx, cy, cw, ch = slot["card"]
+        px, py, pw, ph = slot["photo"]
+        tilt_deg = float(slot.get("tilt_deg", 0.0) or 0.0)
+        card_cx = cx + cw / 2.0
+        card_cy = cy + ch / 2.0
+        dx = (px + pw / 2.0) - card_cx
+        dy = (py + ph / 2.0) - card_cy
+        rad = math.radians(tilt_deg)
+        rot_cx = card_cx + dx * math.cos(rad) - dy * math.sin(rad)
+        rot_cy = card_cy + dx * math.sin(rad) + dy * math.cos(rad)
+        epw = max(2, (int(pw) // 2) * 2)
+        eph = max(2, (int(ph) // 2) * 2)
+        if abs(tilt_deg) <= 1e-4:
+            bx = max(0, min(canvas_w - epw, int(px)))
+            by = max(0, min(canvas_h - eph, int(py)))
+            bbox = (bx, by, epw, eph)
+        else:
+            rot_w, rot_h = cls._compute_rotated_aabb(pw, ph, tilt_deg)
+            max_cw = max(2, (int(canvas_w) // 2) * 2)
+            max_ch = max(2, (int(canvas_h) // 2) * 2)
+            bw = min(max_cw, max(2, ((rot_w + 3) // 2) * 2))
+            bh = min(max_ch, max(2, ((rot_h + 3) // 2) * 2))
+            bx = max(0, min(int(canvas_w) - bw, int(round(rot_cx - bw / 2.0))))
+            by = max(0, min(int(canvas_h) - bh, int(round(rot_cy - bh / 2.0))))
+            bbox = (bx, by, bw, bh)
+        return {
+            "bbox": bbox,
+            "photo_size": (epw, eph),
+            "rot_center": (rot_cx, rot_cy),
+            "tilt_deg": tilt_deg,
+        }
+
+    @classmethod
+    def _build_photo_wall_video_overlays(
+        cls,
+        slots: List[Dict[str, Any]],
+        card_sprites_meta: List[Tuple[Any, int, int]],
+        idx: int,
+        canvas_w: int,
+        canvas_h: int,
+    ) -> Tuple[Tuple[int, int, int, int], Tuple[int, int], float, Optional[Any], Optional[Any]]:
+        slot = slots[idx]
+        geom = cls.compute_photo_wall_video_geometry(slot, canvas_w, canvas_h)
+        bx, by, bw, bh = geom["bbox"]
+        pw, ph = geom["photo_size"]
+        tilt_deg = geom["tilt_deg"]
+        if not PIL_AVAILABLE or not Image or not ImageDraw or not card_sprites_meta:
+            return geom["bbox"], (pw, ph), tilt_deg, None, None
+
+        pad_s, patch_w, patch_h, rel_px, rel_py = cls._photo_wall_sprite_metrics(slot)
+        _, dst_x, dst_y = card_sprites_meta[idx]
+        if abs(tilt_deg) > 1e-4:
+            bicubic = Image.Resampling.BICUBIC if hasattr(Image, "Resampling") else (
+                Image.BICUBIC if hasattr(Image, "BICUBIC") else 2
+            )
+            m = Image.new("L", (patch_w, patch_h), 255)
+            md = ImageDraw.Draw(m)
+            # Shrink inner cutout by 1px so rotated AA sits inside the card mat border without seams
+            md.rectangle(
+                (pad_s + rel_px + 1, pad_s + rel_py + 1, pad_s + rel_px + pw - 2, pad_s + rel_py + ph - 2),
+                fill=0,
+            )
+            rot_m = m.rotate(-tilt_deg, resample=bicubic, expand=True, fillcolor=255)
+            window_alpha = Image.new("L", (bw, bh), 255)
+            window_alpha.paste(rot_m, (dst_x - bx, dst_y - by))
+            frame_mask_pil: Optional[Any] = Image.new("RGBA", (bw, bh), (255, 255, 255, 255))
+            frame_mask_pil.putalpha(window_alpha)
+        else:
+            window_alpha = Image.new("L", (bw, bh), 0)
+            frame_mask_pil = None
+
+        fg: Optional[Any] = None
+        for j in range(idx + 1, len(card_sprites_meta)):
+            spr_j, jdx, jdy = card_sprites_meta[j]
+            if spr_j is None:
+                continue
+            ix0 = max(bx, jdx)
+            iy0 = max(by, jdy)
+            ix1 = min(bx + bw, jdx + spr_j.width)
+            iy1 = min(by + bh, jdy + spr_j.height)
+            if ix1 <= ix0 or iy1 <= iy0:
+                continue
+            if fg is None:
+                fg = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
+            crop_j = spr_j.crop((ix0 - jdx, iy0 - jdy, ix1 - jdx, iy1 - jdy))
+            patch_bg = fg.crop((ix0 - bx, iy0 - by, ix1 - bx, iy1 - by))
+            fg.paste(Image.alpha_composite(patch_bg, crop_j), (ix0 - bx, iy0 - by))
+
+        if fg is not None:
+            if abs(tilt_deg) > 1e-4 and ImageChops is not None:
+                inner_alpha = window_alpha.point(lambda a: 255 - a)
+                clipped_a = ImageChops.multiply(fg.getchannel("A"), inner_alpha)
+                fg.putalpha(clipped_a)
+            if fg.getbbox() is None:
+                fg = None
+
+        return geom["bbox"], (pw, ph), tilt_deg, frame_mask_pil, fg
+
     @classmethod
     def _render_photo_wall_card_sprite(
         cls,
@@ -1638,20 +1874,15 @@ class PhotoManager(GooglePhotosMixin):
         `slot["tilt_deg"]`. Returns `(rot_sprite, dst_x, dst_y)`.
         """
         cx, cy, cw, ch = slot["card"]
-        px, py, pw, ph = slot["photo"]
+        _, _, pw, ph = slot["photo"]
         tilt_deg = float(slot.get("tilt_deg", 0.0) or 0.0)
         date_left, date_right = date_pair
-        rel_px = px - cx
-        rel_py = py - cy
+        pad_s, patch_w, patch_h, rel_px, rel_py = cls._photo_wall_sprite_metrics(slot)
 
         min_dim = min(cw, ch)
         dx = max(4, int(round(min_dim * 0.015)))
         dy = max(6, int(round(min_dim * 0.024)))
         blur_r = max(4, int(round(min_dim * 0.026)))
-        pad_s = blur_r * 2 + max(dx, dy) + 6
-
-        patch_w = cw + 2 * pad_s
-        patch_h = ch + 2 * pad_s
         resample = Image.Resampling.BILINEAR if (PIL_AVAILABLE and Image and hasattr(Image, "Resampling")) else 2
         bicubic = Image.Resampling.BICUBIC if (PIL_AVAILABLE and Image and hasattr(Image, "Resampling")) else (
             Image.BICUBIC if (PIL_AVAILABLE and Image and hasattr(Image, "BICUBIC")) else resample
@@ -1668,7 +1899,7 @@ class PhotoManager(GooglePhotosMixin):
 
         sh_mask = Image.new("L", (half_w, half_h), 0)
         sh_draw = ImageDraw.Draw(sh_mask)
-        sh_draw.rectangle((sh_x0, sh_y0, sh_x1, sh_y1), fill=96)
+        sh_draw.rectangle((sh_x0, sh_y0, sh_x1, sh_y1), fill=116)
         sh_mask = sh_mask.filter(ImageFilter.GaussianBlur(max(2, blur_r // 2)))
         sh_mask = sh_mask.resize((patch_w, patch_h), resample)
         sprite.putalpha(sh_mask)
@@ -1744,6 +1975,8 @@ class PhotoManager(GooglePhotosMixin):
         lang: str = "en",
         return_anim_bundle: bool = False,
         pattern: Optional[str] = None,
+        bg_mode: str = "auto",
+        video_indices: Optional[Set[int]] = None,
     ) -> Any:
         """
         Renders up to 3 tilted physical white-framed prints with soft drop shadows
@@ -1770,6 +2003,7 @@ class PhotoManager(GooglePhotosMixin):
                 target_h,
                 pattern=pattern,
                 source_images=[im for im, _ in trimmed],
+                bg_mode=bg_mode,
             )
             if is_pil
             else trimmed[0][0].resize((target_w, target_h))
@@ -1777,6 +2011,7 @@ class PhotoManager(GooglePhotosMixin):
         wall_bg_copy = canvas.copy() if (return_anim_bundle and is_pil and canvas is not None) else None
         photo_rects: List[Tuple[int, int, int, int]] = []
         anim_cards: List[Dict[str, Any]] = []
+        card_sprites_meta: List[Tuple[Any, int, int]] = []
 
         for idx, slot in enumerate(slots):
             img, date_pair = trimmed[idx]
@@ -1788,6 +2023,7 @@ class PhotoManager(GooglePhotosMixin):
                     img, date_pair, slot, lang=lang
                 )
                 canvas.paste(rot_sprite, (dst_x, dst_y), rot_sprite)
+                card_sprites_meta.append((rot_sprite, dst_x, dst_y))
                 if return_anim_bundle:
                     fly_dx, fly_dy = slot.get("fly_offset", (0, 0))
                     anim_cards.append(
@@ -1803,15 +2039,24 @@ class PhotoManager(GooglePhotosMixin):
                             "tilt_deg": float(slot.get("tilt_deg", 0.0)),
                         }
                     )
-                else:
-                    del rot_sprite
             else:
                 fitted = cls._smart_crop_fit(img, pw, ph)
                 if hasattr(canvas, "paste"):
                     canvas.paste(fitted, (px, py))
 
+        video_overlays: Dict[int, Any] = {}
+        if video_indices:
+            for v_idx in sorted(video_indices):
+                if 0 <= v_idx < len(slots):
+                    video_overlays[v_idx] = cls._build_photo_wall_video_overlays(
+                        slots, card_sprites_meta, v_idx, target_w, target_h
+                    )
+
+        if not return_anim_bundle:
+            card_sprites_meta.clear()
+
         if return_anim_bundle:
-            anim_bundle = None
+            anim_bundle: Optional[Dict[str, Any]] = None
             if wall_bg_copy is not None and anim_cards:
                 anim_bundle = {
                     "wall_bg": wall_bg_copy,
@@ -1821,6 +2066,10 @@ class PhotoManager(GooglePhotosMixin):
                     "duration_ms": int(cls.PHOTO_WALL_CARD_DURATION_MS),
                     "cards": anim_cards,
                 }
+            elif video_overlays:
+                anim_bundle = {"wall_bg": None, "cards": []}
+            if anim_bundle is not None and video_overlays:
+                anim_bundle["video_overlays"] = video_overlays
             return canvas, photo_rects, anim_bundle
 
         return canvas, photo_rects
@@ -1918,8 +2167,10 @@ class PhotoManager(GooglePhotosMixin):
             return canvas, vids
 
         lang = str(getattr(self, "language", "en") or "en")
+        bg_mode = self.normalize_photo_wall_bg(getattr(self, "photo_wall_bg", "auto"))
         self._photo_wall_tilt_seq = getattr(self, "_photo_wall_tilt_seq", 0) + 1
-        fixed_zero = tuple(i for i, (_, mp4) in enumerate(group) if mp4 is not None)
+        video_indices = {i for i, (_, mp4) in enumerate(group) if mp4 is not None}
+        fixed_zero = () if self._supports_tilted_video() else tuple(sorted(video_indices))
         tilts = self.pick_photo_wall_tilts(
             len(group),
             seed_index=self._photo_wall_tilt_seq,
@@ -1943,15 +2194,32 @@ class PhotoManager(GooglePhotosMixin):
             tilts=tilts,
             lang=lang,
             return_anim_bundle=True,
+            bg_mode=bg_mode,
+            video_indices=video_indices if video_indices else None,
         )
+        video_overlays = anim_bundle.pop("video_overlays", {}) if isinstance(anim_bundle, dict) else {}
+        if isinstance(anim_bundle, dict) and not anim_bundle.get("cards"):
+            anim_bundle = None
         self._last_built_photo_wall_anim = anim_bundle
         logger.info(
-            "Rendering photo-wall layout with %d framed prints (tilts=%s, lang=%s).",
+            "Rendering photo-wall layout with %d framed prints (tilts=%s, lang=%s, bg=%s).",
             len(group),
             tilts,
             lang,
+            bg_mode,
         )
         vids = self._extract_video_list_from_tiles(group, photo_rects, inset_border=False)
+        for v in vids:
+            v_idx = int(v.get("tile_index", 1)) - 1
+            if v_idx in video_overlays:
+                bbox, photo_sz, tdeg, fmask_pil, fg_pil = video_overlays[v_idx]
+                v["rect"] = bbox
+                v["photo_size"] = photo_sz
+                v["tilt_deg"] = tdeg
+                if fmask_pil is not None:
+                    v["frame_mask_pil"] = fmask_pil
+                if fg_pil is not None:
+                    v["fg_overlay_pil"] = fg_pil
         del group
         gc.collect()
         return canvas, vids
@@ -2430,6 +2698,23 @@ class PhotoManager(GooglePhotosMixin):
             logger.debug("Photo wall animation conversion skipped: %s", e)
             return None
 
+    def _convert_video_overlays_to_pygame(self, vid_list: List[Dict[str, Any]]) -> None:
+        if not vid_list:
+            return
+        for v in vid_list:
+            fmask_pil = v.pop("frame_mask_pil", None)
+            fg_pil = v.pop("fg_overlay_pil", None)
+            if not PYGAME_AVAILABLE:
+                continue
+            if fmask_pil is not None:
+                surf = self._create_pygame_rgba_surface(fmask_pil)
+                if surf is not None:
+                    v["frame_mask_surf"] = surf
+            if fg_pil is not None:
+                surf = self._create_pygame_rgba_surface(fg_pil)
+                if surf is not None:
+                    v["fg_overlay_surf"] = surf
+
     def consume_photo_wall_anim(self) -> Optional[Dict[str, Any]]:
         """Returns and clears the pending staggered fly-in animation payload."""
         anim = getattr(self, "current_photo_wall_anim", None)
@@ -2453,6 +2738,7 @@ class PhotoManager(GooglePhotosMixin):
                         surf = self._create_pygame_surface(pil_img)
                         del pil_img
                         if surf:
+                            self._convert_video_overlays_to_pygame(vid_list)
                             self.prefetched_video_list = vid_list
                             self.prefetched_surface = surf
                             self.prefetched_photo_wall_anim = self._convert_photo_wall_anim_to_pygame(raw_anim)
@@ -2470,6 +2756,7 @@ class PhotoManager(GooglePhotosMixin):
         if pil_img:
             surf = self._create_pygame_surface(pil_img)
             del pil_img
+            self._convert_video_overlays_to_pygame(vid_list)
             self.current_surface = surf
             self.current_video_list = vid_list
             self.current_photo_wall_anim = self._convert_photo_wall_anim_to_pygame(raw_anim)
@@ -2510,6 +2797,7 @@ class PhotoManager(GooglePhotosMixin):
                 self._last_built_photo_wall_anim = None
                 new_surf = self._create_pygame_surface(pil_img)
                 del pil_img
+                self._convert_video_overlays_to_pygame(new_vids)
                 new_anim = self._convert_photo_wall_anim_to_pygame(raw_anim)
                 del raw_anim
 
@@ -2519,6 +2807,13 @@ class PhotoManager(GooglePhotosMixin):
                     new_surf = new_surf.convert()
                 except Exception:
                     pass
+                for v in new_vids:
+                    for sk in ("frame_mask_surf", "fg_overlay_surf"):
+                        if v.get(sk) is not None:
+                            try:
+                                v[sk] = v[sk].convert_alpha()
+                            except Exception:
+                                pass
                 if new_anim:
                     try:
                         new_anim["wall_bg"] = new_anim["wall_bg"].convert()

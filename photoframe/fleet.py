@@ -51,6 +51,7 @@ BROADCAST_ALLOWED_ACTIONS = frozenset(
 SHARED_SETTINGS_KEYS = (
     "language",
     "landscape_mode",
+    "photo_wall_bg",
     "duration",
     "transition",
     "videos",
@@ -394,6 +395,7 @@ class FleetManager:
             "photo_count": int(st.get("photo_count", 0)),
             "video_count": int(st.get("video_count", 0)),
             "landscape_mode": st.get("landscape_mode", "collage"),
+            "photo_wall_bg": st.get("photo_wall_bg", "auto"),
             "slide_duration": st.get("slide_duration", 15),
             "night_start": st.get("night_start", "22:00"),
             "night_end": st.get("night_end", "06:00"),
@@ -876,6 +878,7 @@ class FleetManager:
                     "photo_count": int(st.get("photo_count", 0)),
                     "video_count": int(st.get("video_count", 0)),
                     "landscape_mode": st.get("landscape_mode", "collage"),
+                    "photo_wall_bg": st.get("photo_wall_bg", prev.get("photo_wall_bg", "auto")),
                     "slide_duration": st.get("slide_duration", 15),
                     "night_start": st.get("night_start", "22:00"),
                     "night_end": st.get("night_end", "06:00"),

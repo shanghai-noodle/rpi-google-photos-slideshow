@@ -7,6 +7,7 @@ import argparse
 import collections
 import datetime
 import fcntl
+import math
 import os
 import platform
 import random
@@ -180,6 +181,8 @@ class SlideshowApp:
         self._video_gen = 0
         self._video_screen_rect: Tuple[int, int, int, int] = (0, 0, 0, 0)
         self._video_corner_stamps: List[Tuple[Any, Tuple[int, int]]] = []
+        self._video_frame_mask_surf: Optional[Any] = None
+        self._video_fg_overlay_surf: Optional[Any] = None
         self._video_fps = int(self.hw_profile.get("video_fps", 24))
         self._video_max_edge = int(self.hw_profile.get("video_max_edge", 1920))
         self._video_decode_size: Optional[Tuple[int, int]] = None
@@ -600,6 +603,8 @@ class SlideshowApp:
         centering: Tuple[float, float] = (0.50, 0.50),
         inset: int = 0,
         max_edge: Optional[int] = None,
+        tilt_deg: float = 0.0,
+        photo_size: Optional[Tuple[int, int]] = None,
     ) -> Tuple[int, int, int, int, str]:
         """
         Maps a video rectangle `(vx, vy, vw, vh)` on `self.canvas` (`canvas_w x canvas_h`)
@@ -618,23 +623,39 @@ class SlideshowApp:
         cy = max(0.0, min(1.0, float(centering[1]))) if centering and len(centering) >= 2 else 0.50
         eff_max = self._video_max_edge if max_edge is None else int(max_edge)
         longest = max(vw, vh)
+        tdeg = float(tilt_deg or 0.0)
+        use_tilt = abs(tdeg) > 1e-4 and photo_size is not None and len(photo_size) >= 2
         if eff_max > 0 and longest > eff_max:
             ratio = eff_max / float(longest)
             dw = max(2, int(round(vw * ratio)) & ~1)
             dh = max(2, int(round(vh * ratio)) & ~1)
             ins = max(0, int(round(inset * ratio)))
+            if use_tilt:
+                dpw = max(2, int(round(int(photo_size[0]) * ratio)) & ~1)
+                dph = max(2, int(round(int(photo_size[1]) * ratio)) & ~1)
         else:
             dw, dh = vw, vh
             ins = max(0, int(inset))
+            if use_tilt:
+                dpw = max(2, int(photo_size[0]) & ~1)
+                dph = max(2, int(photo_size[1]) & ~1)
 
-        scale_w = dw + 2 * ins
-        scale_h = dh + 2 * ins
-        crop_x = f"(in_w-{scale_w})*{cx:.4f}+{ins}" if ins > 0 else f"(in_w-out_w)*{cx:.4f}"
-        crop_y = f"(in_h-{scale_h})*{cy:.4f}+{ins}" if ins > 0 else f"(in_h-out_h)*{cy:.4f}"
-        scale_part = (
-            f"fps={fps},scale={scale_w}:{scale_h}:force_original_aspect_ratio=increase:flags=fast_bilinear,"
-            f"crop={dw}:{dh}:{crop_x}:{crop_y}"
-        )
+        if use_tilt:
+            tilt_rad = math.radians(tdeg)
+            scale_part = (
+                f"fps={fps},scale={dpw}:{dph}:force_original_aspect_ratio=increase:flags=fast_bilinear,"
+                f"crop={dpw}:{dph}:(in_w-out_w)*{cx:.4f}:(in_h-out_h)*{cy:.4f},"
+                f"rotate={tilt_rad:.6f}:ow={dw}:oh={dh}:c=black"
+            )
+        else:
+            scale_w = dw + 2 * ins
+            scale_h = dh + 2 * ins
+            crop_x = f"(in_w-{scale_w})*{cx:.4f}+{ins}" if ins > 0 else f"(in_w-out_w)*{cx:.4f}"
+            crop_y = f"(in_h-{scale_h})*{cy:.4f}+{ins}" if ins > 0 else f"(in_h-out_h)*{cy:.4f}"
+            scale_part = (
+                f"fps={fps},scale={scale_w}:{scale_h}:force_original_aspect_ratio=increase:flags=fast_bilinear,"
+                f"crop={dw}:{dh}:{crop_x}:{crop_y}"
+            )
         if self.rotation == 270:
             # 270 deg CCW == 90 deg CW (FFmpeg transpose=1)
             sx = self.canvas_h - (vy + vh)
@@ -840,8 +861,14 @@ class SlideshowApp:
         if src_surf is None:
             return None
         tile = src_surf.copy()
-        for stamp_surf, (px, py) in self._video_corner_stamps:
-            tile.blit(stamp_surf, (px - sx, py - sy))
+        if self._video_frame_mask_surf is not None or self._video_fg_overlay_surf is not None:
+            if self._video_frame_mask_surf is not None:
+                tile.blit(self._video_frame_mask_surf, (0, 0))
+            if self._video_fg_overlay_surf is not None:
+                tile.blit(self._video_fg_overlay_surf, (0, 0))
+        else:
+            for stamp_surf, (px, py) in self._video_corner_stamps:
+                tile.blit(stamp_surf, (px - sx, py - sy))
         return tile
 
     def _freeze_last_video_frame_into_slide(self):
@@ -903,6 +930,8 @@ class SlideshowApp:
         self._video_tile_surf = None
         self._video_eof = False
         self._video_corner_stamps = []
+        self._video_frame_mask_surf = None
+        self._video_fg_overlay_surf = None
 
     @staticmethod
     def compute_video_volume_gain(volume_pct: int, audio_enabled: bool = True) -> float:
@@ -996,13 +1025,48 @@ class SlideshowApp:
             total_tiles = video_info.get("total_tiles", 1)
             play_sec = float(video_info.get("max_seconds", self.max_video_seconds))
             self._video_fps = int(video_info.get("fps", self._video_fps))
+            tilt_deg = float(video_info.get("tilt_deg", 0.0) or 0.0)
+            photo_size = video_info.get("photo_size")
             sx, sy, sw, sh, vf_filter = self._map_canvas_rect_to_screen(
-                vx, vy, vw, vh, centering=centering, inset=inset
+                vx, vy, vw, vh, centering=centering, inset=inset,
+                tilt_deg=tilt_deg, photo_size=photo_size,
             )
             fw, fh = self._video_decode_size or (sw, sh)
             self._video_screen_rect = (sx, sy, sw, sh)
             self._last_video_canvas_rect = (vx, vy, vw, vh)
             self._video_corner_stamps = self._build_video_corner_stamps(sx, sy, sw, sh, inset)
+            self._video_frame_mask_surf = None
+            self._video_fg_overlay_surf = None
+            raw_fmask = video_info.get("frame_mask_surf")
+            if raw_fmask is not None and PYGAME_AVAILABLE and self._base_screen_surf is not None and sw > 0 and sh > 0:
+                try:
+                    rot_mask = pygame.transform.rotate(raw_fmask, self.rotation) if self.rotation != 0 else raw_fmask
+                    if rot_mask.get_size() != (sw, sh):
+                        rot_mask = pygame.transform.smoothscale(rot_mask, (sw, sh))
+                    bg_patch = pygame.Surface((sw, sh), pygame.SRCALPHA)
+                    bg_patch.fill((255, 255, 255, 255))
+                    bg_patch.blit(self._base_screen_surf, (0, 0), (sx, sy, sw, sh))
+                    bg_patch.blit(rot_mask, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+                    self._video_frame_mask_surf = (
+                        bg_patch.convert_alpha()
+                        if pygame.display.get_surface() and threading.current_thread() is threading.main_thread()
+                        else bg_patch
+                    )
+                except Exception as e:
+                    logger.debug("Photo wall video frame mask build skipped: %s", e)
+            raw_fg = video_info.get("fg_overlay_surf")
+            if raw_fg is not None and PYGAME_AVAILABLE and sw > 0 and sh > 0:
+                try:
+                    rot_fg = pygame.transform.rotate(raw_fg, self.rotation) if self.rotation != 0 else raw_fg
+                    if rot_fg.get_size() != (sw, sh):
+                        rot_fg = pygame.transform.smoothscale(rot_fg, (sw, sh))
+                    self._video_fg_overlay_surf = (
+                        rot_fg.convert_alpha()
+                        if pygame.display.get_surface() and threading.current_thread() is threading.main_thread()
+                        else rot_fg
+                    )
+                except Exception as e:
+                    logger.debug("Photo wall video fg overlay build skipped: %s", e)
 
             pix_fmt, bpp, tile_surf = self._select_video_pix_fmt(sw, sh)
             self._video_tile_surf = tile_surf
@@ -2032,13 +2096,21 @@ class SlideshowApp:
                 )
                 if self._base_screen_surf is not None:
                     self._base_screen_surf.blit(vid_surf, (sx, sy))
-                    for stamp_surf, stamp_pos in self._video_corner_stamps:
-                        self._base_screen_surf.blit(stamp_surf, stamp_pos)
+                    if self._video_frame_mask_surf is not None or self._video_fg_overlay_surf is not None:
+                        if self._video_frame_mask_surf is not None:
+                            self._base_screen_surf.blit(self._video_frame_mask_surf, (sx, sy))
+                        if self._video_fg_overlay_surf is not None:
+                            self._base_screen_surf.blit(self._video_fg_overlay_surf, (sx, sy))
+                    else:
+                        for stamp_surf, stamp_pos in self._video_corner_stamps:
+                            self._base_screen_surf.blit(stamp_surf, stamp_pos)
                     if overlay_overlaps:
                         self._draw_demo_setup_pill(self._base_screen_surf, apply_rotation=self.rotation)
                     self.screen.blit(self._base_screen_surf, (sx, sy), tile_rect)
                 else:
                     self.screen.blit(vid_surf, (sx, sy))
+                    if self._video_fg_overlay_surf is not None:
+                        self.screen.blit(self._video_fg_overlay_surf, (sx, sy))
                     if overlay_overlaps:
                         self._draw_demo_setup_pill(self.screen, apply_rotation=self.rotation)
 
@@ -2146,6 +2218,7 @@ class SlideshowApp:
             "media_count": items_count,
             "video_count": videos_count,
             "landscape_mode": self.args.landscape_mode,
+            "photo_wall_bg": PhotoManager.normalize_photo_wall_bg(getattr(self.args, "photo_wall_bg", "auto")),
             "transition": self.transition,
             "slide_duration": self.slide_duration,
             "video_audio": bool(self.video_audio),
@@ -2188,6 +2261,7 @@ class SlideshowApp:
             "device_name": getattr(self.args, "device_name", ""),
             "language": getattr(self.args, "language", "en"),
             "landscape_mode": self.args.landscape_mode,
+            "photo_wall_bg": PhotoManager.normalize_photo_wall_bg(getattr(self.args, "photo_wall_bg", "auto")),
             "transition": self.transition,
             "duration": self.slide_duration,
             "videos": self.args.videos,
@@ -2246,6 +2320,8 @@ class SlideshowApp:
             "mosaic-7", "sidebar-9", "mondrian-8", "grid-3-2-3", "single"
         ):
             clean["landscape_mode"] = str(data["landscape_mode"])
+        if "photo_wall_bg" in data and str(data["photo_wall_bg"]).strip().lower() in PhotoManager.PHOTO_WALL_BG_MODES:
+            clean["photo_wall_bg"] = PhotoManager.normalize_photo_wall_bg(data["photo_wall_bg"])
         if "transition" in data and str(data["transition"]) in self.VALID_TRANSITIONS:
             clean["transition"] = str(data["transition"])
         if "duration" in data:
@@ -2491,6 +2567,7 @@ class SlideshowApp:
                 )
                 old_mode = getattr(self.args, "landscape_mode", "collage")
                 old_fit = getattr(self.args, "fit", "contain-blur")
+                old_pw_bg = PhotoManager.normalize_photo_wall_bg(getattr(self.args, "photo_wall_bg", "auto"))
                 old_lang = str(getattr(self.args, "language", "en") or "en").strip().lower()
                 for k, v in payload.items():
                     setattr(self.args, k, v)
@@ -2563,15 +2640,18 @@ class SlideshowApp:
 
                 new_lang = str(getattr(self.args, "language", "en") or "en").strip().lower() or "en"
                 lang_changed = new_lang != old_lang
+                new_pw_bg = PhotoManager.normalize_photo_wall_bg(getattr(self.args, "photo_wall_bg", "auto"))
                 layout_or_fit_changed = (
                     rotation_changed
                     or getattr(self.args, "landscape_mode", "collage") != old_mode
                     or getattr(self.args, "fit", "contain-blur") != old_fit
                     or (lang_changed and getattr(self.args, "landscape_mode", "collage") == "photo-wall")
+                    or (new_pw_bg != old_pw_bg and getattr(self.args, "landscape_mode", "collage") == "photo-wall")
                 )
 
                 if self.photo_manager:
                     self.photo_manager.landscape_mode = self.args.landscape_mode
+                    self.photo_manager.photo_wall_bg = new_pw_bg
                     self.photo_manager.video_mode = self.args.videos
                     self.photo_manager.max_video_seconds = self.max_video_seconds
                     self.photo_manager.photo_fit = self.args.fit
@@ -2642,6 +2722,7 @@ class SlideshowApp:
             shuffle=self.args.shuffle,
             photo_fit=self.args.fit,
             landscape_mode=self.args.landscape_mode,
+            photo_wall_bg=PhotoManager.normalize_photo_wall_bg(getattr(self.args, "photo_wall_bg", "auto")),
             video_mode=self.args.videos,
             max_video_seconds=self.args.max_video_seconds,
             resync_hours=self.args.refresh_hours,
@@ -2784,6 +2865,12 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
             "'grid-3-2-3' (8-tile: 3 Portraits + 2 Landscapes + 3 Portraits), "
             "or 'single' (1 photo/video per slide)"
         ),
+    )
+    parser.add_argument(
+        "--photo-wall-bg",
+        choices=list(PhotoManager.PHOTO_WALL_BG_MODES),
+        default="auto",
+        help="Photo Wall backdrop mood: 'auto' (bright + rich mix), 'bright' (airy pastels), or 'rich' (warm/moody textures)",
     )
     parser.add_argument(
         "-t", "--transition",

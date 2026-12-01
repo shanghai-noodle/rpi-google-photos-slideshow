@@ -3057,6 +3057,11 @@ class WebFrameController:
                     else:
                         date_pair = ("", "")
                     items_with_dates.append((im, date_pair))
+                eff_bg_mode = str(
+                    getattr(getattr(self.app, "args", None), "photo_wall_bg", "")
+                    or getattr(pm, "photo_wall_bg", "auto")
+                    or "auto"
+                ).strip().lower() or "auto"
                 try:
                     wall_canvas, _ = pm._render_photo_wall_slide(
                         items_with_dates,
@@ -3064,9 +3069,19 @@ class WebFrameController:
                         target_h,
                         tilts=tilts,
                         lang=eff_lang,
+                        bg_mode=eff_bg_mode,
                     )
                 except TypeError:
-                    wall_canvas, _ = pm._render_photo_wall_slide(items_with_dates, target_w, target_h)
+                    try:
+                        wall_canvas, _ = pm._render_photo_wall_slide(
+                            items_with_dates,
+                            target_w,
+                            target_h,
+                            tilts=tilts,
+                            lang=eff_lang,
+                        )
+                    except TypeError:
+                        wall_canvas, _ = pm._render_photo_wall_slide(items_with_dates, target_w, target_h)
                 return wall_canvas
 
         if not style_override and landscape_mode in ("collage", "random", "auto"):

@@ -1419,6 +1419,15 @@ WEB_PORTAL_HTML = """<!DOCTYPE html>
                 </select>
               </div>
 
+              <div class="form-group hidden" id="photo-wall-bg-group">
+                <label for="cfg-photo-wall-bg" data-i18n="lbl_photo_wall_bg">Photo Wall Background</label>
+                <select id="cfg-photo-wall-bg">
+                  <option value="auto" data-i18n="opt_pw_bg_auto">Auto Mix (Bright + Rich &amp; Moody)</option>
+                  <option value="bright" data-i18n="opt_pw_bg_bright">Bright Gallery Pastels</option>
+                  <option value="rich" data-i18n="opt_pw_bg_rich">Rich &amp; Moody Textures</option>
+                </select>
+              </div>
+
               <div class="form-group">
                 <label for="cfg-duration" data-i18n="lbl_duration">Slide Duration (seconds)</label>
                 <input type="number" id="cfg-duration" min="3" max="3600" step="1" value="15" required>
@@ -1884,6 +1893,10 @@ const I18N = {
     lbl_layout: "Layout / Collage Style",
     opt_layout_collage: "Collage Mix (All 9 Grids + Portrait Singles)",
     opt_layout_photo_wall: "Google Photo Wall (Max 3 Prints)",
+    lbl_photo_wall_bg: "Photo Wall Background",
+    opt_pw_bg_auto: "Auto Mix (Bright + Rich & Moody)",
+    opt_pw_bg_bright: "Bright Gallery Pastels",
+    opt_pw_bg_rich: "Rich & Moody Textures",
     opt_layout_single: "Single Full-Screen Only",
     opt_layout_trio: "Grid Trio (1 Landscape + 2 Portraits)",
     opt_layout_classic5: "Grid Classic 5 (1 Hero + 2P + 2L)",
@@ -2101,6 +2114,10 @@ const I18N = {
     lbl_layout: "幻灯片 / 拼图样式",
     opt_layout_collage: "智能拼图混排（全部 9 种网格 + 竖屏特写）",
     opt_layout_photo_wall: "Google 照片墙（最多 3 张拍立得相片）",
+    lbl_photo_wall_bg: "照片墙背景风格",
+    opt_pw_bg_auto: "自动混搭（明亮 + 质感暗调）",
+    opt_pw_bg_bright: "明亮画廊柔彩",
+    opt_pw_bg_rich: "浓郁质感 / 暖木与暮色柔焦",
     opt_layout_single: "仅单张全屏播放",
     opt_layout_trio: "三宫格 Trio（1 横 + 2 竖）",
     opt_layout_classic5: "经典五宫格（1 主图 + 2 竖 + 2 横）",
@@ -2318,6 +2335,10 @@ const I18N = {
     lbl_layout: "レイアウト / コラージュ",
     opt_layout_collage: "コラージュミックス（全9種グリッド + 縦画面シングル）",
     opt_layout_photo_wall: "Google フォトウォール（最大3枚プリント）",
+    lbl_photo_wall_bg: "フォトウォール背景",
+    opt_pw_bg_auto: "自動ミックス（ブライト + リッチ＆ムーディ）",
+    opt_pw_bg_bright: "ブライトギャラリーパステル",
+    opt_pw_bg_rich: "リッチ＆ムーディテクスチャ",
     opt_layout_single: "シングル全画面のみ",
     opt_layout_trio: "Grid Trio（横1 + 縦2）",
     opt_layout_classic5: "Grid Classic 5（メイン1 + 縦2 + 横2）",
@@ -2535,6 +2556,10 @@ const I18N = {
     lbl_layout: "레이아웃 / 콜라주 스타일",
     opt_layout_collage: "콜라주 믹스 (9개 그리드 전체 + 세로 전체화면)",
     opt_layout_photo_wall: "Google 포토 월 (최대 3장 인화 사진)",
+    lbl_photo_wall_bg: "포토 월 배경",
+    opt_pw_bg_auto: "자동 믹스 (밝은 톤 + 풍부한 다크 톤)",
+    opt_pw_bg_bright: "밝은 갤러리 파스텔",
+    opt_pw_bg_rich: "깊고 풍부한 텍스처 / 무드 톤",
     opt_layout_single: "단일 전체화면만 표시",
     opt_layout_trio: "Grid Trio (가로 1 + 세로 2)",
     opt_layout_classic5: "Grid Classic 5 (메인 1 + 세로 2 + 가로 2)",
@@ -2752,6 +2777,10 @@ const I18N = {
     lbl_layout: "Estilo de Diseño / Collage",
     opt_layout_collage: "Mezcla de Collages (9 Cuadrículas + Verticales)",
     opt_layout_photo_wall: "Muro de Fotos Google (Máx. 3 Fotos)",
+    lbl_photo_wall_bg: "Fondo del Muro de Fotos",
+    opt_pw_bg_auto: "Mix Automático (Claros + Tonos Intensos)",
+    opt_pw_bg_bright: "Pasteles Claros de Galería",
+    opt_pw_bg_rich: "Texturas Intensas / Cálidas y Oscuras",
     opt_layout_single: "Solo Pantalla Completa Individual",
     opt_layout_trio: "Grid Trio (1 Horizontal + 2 Verticales)",
     opt_layout_classic5: "Grid Classic 5 (1 Principal + 2V + 2H)",
@@ -2969,6 +2998,10 @@ const I18N = {
     lbl_layout: "Layout / Collagen-Stil",
     opt_layout_collage: "Collagen-Mix (Alle 9 Raster + Hochformat)",
     opt_layout_photo_wall: "Google Fotowand (Max. 3 Abzüge)",
+    lbl_photo_wall_bg: "Fotowand-Hintergrund",
+    opt_pw_bg_auto: "Auto-Mix (Hell + Kräftig & Warm)",
+    opt_pw_bg_bright: "Helle Galerie-Pastelltöne",
+    opt_pw_bg_rich: "Kräftige Texturen / Warm & Dunkel",
     opt_layout_single: "Nur Einzelbild-Vollbild",
     opt_layout_trio: "Grid Trio (1 Quer + 2 Hoch)",
     opt_layout_classic5: "Grid Classic 5 (1 Hauptbild + 2H + 2Q)",
@@ -3584,6 +3617,13 @@ function syncVideoAudioFieldsVisibility() {
   if (volInput) volInput.disabled = (mode !== 'play' || !audioChecked);
 }
 document.getElementById('cfg-videos')?.addEventListener('change', syncVideoAudioFieldsVisibility);
+
+function syncPhotoWallBgVisibility() {
+  const lay = document.getElementById('cfg-layout')?.value || 'collage';
+  const grp = document.getElementById('photo-wall-bg-group');
+  if (grp) grp.classList.toggle('hidden', lay !== 'photo-wall');
+}
+document.getElementById('cfg-layout')?.addEventListener('change', syncPhotoWallBgVisibility);
 
 /* -------- SAVED ALBUMS -------- */
 const googlePhotosSvg = `<svg width="18" height="18" aria-label="Google Photos" role="img" viewBox="0 0 24 24"><path fill="#EA4335" d="M12 2A5 5 0 0 1 12 12Z"/><path fill="#4285F4" d="M22 12A5 5 0 0 1 12 12Z"/><path fill="#34A853" d="M12 22A5 5 0 0 1 12 12Z"/><path fill="#FBBC04" d="M2 12A5 5 0 0 1 12 12Z"/></svg>`;
@@ -4300,6 +4340,9 @@ function applySettingsToForm(cfg) {
   if (wfLangEl) wfLangEl.value = cfg.language || currentLang || 'en';
   const layEl = document.getElementById('cfg-layout');
   if (layEl) layEl.value = cfg.landscape_mode || 'collage';
+  const pwBgEl = document.getElementById('cfg-photo-wall-bg');
+  if (pwBgEl) pwBgEl.value = cfg.photo_wall_bg || 'auto';
+  syncPhotoWallBgVisibility();
   const durEl = document.getElementById('cfg-duration');
   if (durEl) durEl.value = cfg.duration ?? 15;
   const transEl = document.getElementById('cfg-transition');
@@ -4400,6 +4443,9 @@ function selectFleetTarget(target) {
       if (devEl) devEl.value = node.device_name || '';
       const layEl = document.getElementById('cfg-layout');
       if (layEl && node.landscape_mode) layEl.value = node.landscape_mode;
+      const pwBgEl = document.getElementById('cfg-photo-wall-bg');
+      if (pwBgEl) pwBgEl.value = node.photo_wall_bg || 'auto';
+      syncPhotoWallBgVisibility();
       const durEl = document.getElementById('cfg-duration');
       if (durEl && node.slide_duration !== undefined) durEl.value = node.slide_duration;
       const rotEl = document.getElementById('cfg-rotate');
@@ -5403,6 +5449,7 @@ async function saveSettings(e) {
     target: selectedTarget,
     language: selectedLang,
     landscape_mode: document.getElementById('cfg-layout').value,
+    photo_wall_bg: document.getElementById('cfg-photo-wall-bg')?.value || 'auto',
     duration: parseFloat(document.getElementById('cfg-duration').value),
     transition: document.getElementById('cfg-transition').value,
     videos: document.getElementById('cfg-videos').value,

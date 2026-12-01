@@ -495,7 +495,7 @@ class TestPhotoWallLayout(unittest.TestCase):
         ]
         tilts = PhotoManager.pick_photo_wall_tilts(3, seed_index=0)
         canvas, rects, anim = PhotoManager._render_photo_wall_slide(
-            imgs, 1920, 1080, variant=0, tilts=tilts, lang="zh", return_anim_bundle=True
+            imgs, 1920, 1080, variant=0, tilts=tilts, pattern="sunlit-bokeh", lang="zh", return_anim_bundle=True
         )
         self.assertEqual(canvas.size, (1920, 1080))
         self.assertEqual(len(rects), 3)
@@ -507,23 +507,113 @@ class TestPhotoWallLayout(unittest.TestCase):
             self.assertTrue(c["fly_dx"] != 0 or c["fly_dy"] != 0)
         self.assertIsNotNone(PhotoManager._load_photo_wall_font(18, lang="zh"))
         self.assertIsNotNone(PhotoManager._load_photo_wall_font(18, lang="ko"))
-        # Light matte gallery wall in corners (high luminance > 195)
+        # Vivid sunlit pastel gallery wall in corners (15% warm-white blend preserves lively pastel hue)
         tl = canvas.getpixel((8, 8))
         tr = canvas.getpixel((1910, 8))
-        self.assertGreater(sum(tl) / 3.0, 195)
-        self.assertGreater(sum(tr) / 3.0, 195)
+        self.assertGreater(sum(tl) / 3.0, 155)
+        self.assertGreater(sum(tr) / 3.0, 155)
         # White mat above first inner photo rect (sample horizontally centered where tilt y-shift < 2px)
         px0, py0, pw0, _ = rects[-1]
         mat_px = canvas.getpixel((px0 + pw0 // 2, py0 - 8))
         self.assertGreater(min(mat_px), 240)
 
-        for pat in PhotoManager.PHOTO_WALL_BG_PATTERNS:
+        self.assertEqual(len(PhotoManager.PHOTO_WALL_BG_PATTERNS_BRIGHT), 6)
+        self.assertEqual(len(PhotoManager.PHOTO_WALL_BG_PATTERNS_RICH), 6)
+        for pat in PhotoManager.PHOTO_WALL_BG_PATTERNS_BRIGHT:
             bg_pat = PhotoManager._make_photo_wall_canvas(
                 640, 360, pattern=pat, seed=77, source_images=[imgs[0][0], imgs[1][0]]
             )
             self.assertEqual(bg_pat.size, (640, 360))
-            self.assertGreater(sum(bg_pat.getpixel((8, 8))[:3]) / 3.0, 195)
-            self.assertGreater(sum(bg_pat.getpixel((630, 8))[:3]) / 3.0, 195)
+            self.assertGreater(sum(bg_pat.getpixel((8, 8))[:3]) / 3.0, 155)
+            self.assertGreater(sum(bg_pat.getpixel((630, 8))[:3]) / 3.0, 155)
+        for pat in PhotoManager.PHOTO_WALL_BG_PATTERNS_RICH:
+            bg_pat = PhotoManager._make_photo_wall_canvas(
+                640, 360, pattern=pat, seed=77, source_images=[imgs[0][0], imgs[1][0]]
+            )
+            self.assertEqual(bg_pat.size, (640, 360))
+            tl_r = sum(bg_pat.getpixel((8, 8))[:3]) / 3.0
+            tr_r = sum(bg_pat.getpixel((630, 8))[:3]) / 3.0
+            self.assertTrue(15.0 <= tl_r <= 215.0, f"{pat} tl luma={tl_r}")
+            self.assertTrue(15.0 <= tr_r <= 215.0, f"{pat} tr luma={tr_r}")
+
+        import random as _rnd_bg
+        bg_rng = _rnd_bg.Random(123)
+        bright_picks = {PhotoManager.pick_photo_wall_bg_pattern("bright", bg_rng) for _ in range(40)}
+        rich_picks = {PhotoManager.pick_photo_wall_bg_pattern("rich", bg_rng) for _ in range(40)}
+        auto_picks = {PhotoManager.pick_photo_wall_bg_pattern("auto", bg_rng) for _ in range(120)}
+        self.assertTrue(bright_picks.issubset(set(PhotoManager.PHOTO_WALL_BG_PATTERNS_BRIGHT)))
+        self.assertTrue(rich_picks.issubset(set(PhotoManager.PHOTO_WALL_BG_PATTERNS_RICH)))
+        self.assertTrue(auto_picks & set(PhotoManager.PHOTO_WALL_BG_PATTERNS_BRIGHT))
+        self.assertTrue(auto_picks & set(PhotoManager.PHOTO_WALL_BG_PATTERNS_RICH))
+
+    def test_photo_wall_tilted_video_and_zorder_overlays(self):
+        if not PIL_AVAILABLE or Image is None:
+            return
+        # Deterministic overlapping slots where card 1 covers right edge of card 0 (video)
+        slot0 = {
+            "card": (260, 180, 620, 740),
+            "photo": (284, 204, 572, 620),
+            "tilt_deg": 3.5,
+        }
+        slot1 = {
+            "card": (720, 220, 620, 740),
+            "photo": (744, 244, 572, 620),
+            "tilt_deg": -4.0,
+        }
+        img0 = Image.new("RGB", (600, 700), (40, 80, 140))
+        img1 = Image.new("RGB", (600, 700), (210, 90, 60))
+        spr0 = PhotoManager._render_photo_wall_card_sprite(img0, ("JUN 12", "2020"), slot0, lang="en")
+        spr1 = PhotoManager._render_photo_wall_card_sprite(img1, ("AUG 24", "2020"), slot1, lang="en")
+        bbox, psize, tilt_deg, frame_mask_pil, fg_overlay_pil = PhotoManager._build_photo_wall_video_overlays(
+            [slot0, slot1], [spr0, spr1], 0, 1920, 1080
+        )
+        self.assertEqual(tilt_deg, 3.5)
+        self.assertEqual(psize, (572, 620))
+        bx, by, bw, bh = bbox
+        self.assertIsNotNone(frame_mask_pil)
+        self.assertEqual(frame_mask_pil.size, (bw, bh))
+        self.assertEqual(frame_mask_pil.getpixel((bw // 2, bh // 2))[3], 0)
+        self.assertEqual(frame_mask_pil.getpixel((2, 2))[3], 255)
+        self.assertIsNotNone(fg_overlay_pil)
+        self.assertEqual(fg_overlay_pil.size, (bw, bh))
+        # Outside overlapping card 1 (left side of card 0), foreground alpha must be 0
+        self.assertEqual(fg_overlay_pil.getpixel((bw // 4, bh // 2))[3], 0)
+        # Inside right edge where card 1 overlaps card 0's video window, foreground alpha must be 255
+        self.assertGreater(fg_overlay_pil.getpixel((bw - 48, bh // 2))[3], 200)
+
+        # Standard profile permits tilted Photo Wall videos; lowmem keeps them at 0°
+        from photoframe.hardware import HARDWARE_PROFILES
+
+        def _run_compose(hw_key):
+            pm = PhotoManager(
+                1920,
+                1080,
+                album_url="demo",
+                landscape_mode="photo-wall",
+                hw_profile=HARDWARE_PROFILES[hw_key],
+                auto_refresh=False,
+            )
+            pm.photo_sources = [f"https://lh3.googleusercontent.com/pw{i}=w1920-h1080" for i in range(4)]
+
+            def fake_dl(url):
+                im = Image.new("RGB", (900, 1200), (70, 120, 160))
+                im._source_url = url
+                return (im, "/dev/shm/v0.mp4" if url.endswith("pw0=w1920-h1080") else None)
+
+            pm._download_media_item = fake_dl
+            with unittest.mock.patch.object(PhotoManager, "pick_photo_wall_count", return_value=3):
+                _, vids = pm._compose_photo_wall()
+            return vids
+
+        vids_std = _run_compose("standard")
+        self.assertTrue(vids_std)
+        self.assertNotEqual(vids_std[0].get("tilt_deg", 0.0), 0.0)
+        self.assertIsNotNone(vids_std[0].get("frame_mask_pil"))
+
+        vids_low = _run_compose("lowmem")
+        self.assertTrue(vids_low)
+        self.assertEqual(vids_low[0].get("tilt_deg", 0.0), 0.0)
+        self.assertIsNone(vids_low[0].get("frame_mask_pil"))
 
     def test_photo_wall_count_distribution(self):
         import random as _rnd
