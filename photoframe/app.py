@@ -7,6 +7,7 @@ import argparse
 import collections
 import datetime
 import fcntl
+import math
 import os
 import platform
 import random
@@ -20,6 +21,13 @@ import threading
 import time
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
+from .characters import (
+    CHARACTER_ANIM_VALID_STYLES,
+    compute_grid_traveler_state,
+    compute_peekaboo_position,
+    compute_photo_wall_traveler_state,
+    normalize_character_anim_styles,
+)
 from .collage import PYGAME_AVAILABLE, PhotoManager, pygame
 from .config import FrameConfigStore
 from .hardware import (
@@ -106,6 +114,10 @@ class SlideshowApp:
             self.args.timezone_override = False
         if not hasattr(self.args, "albums"):
             self.args.albums = PhotoManager.normalize_gphotos_albums(getattr(self.args, "album", "demo"))
+        if not hasattr(self.args, "character_anim_enabled"):
+            self.args.character_anim_enabled = False
+        if not hasattr(self.args, "character_anim_styles"):
+            self.args.character_anim_styles = list(CHARACTER_ANIM_VALID_STYLES)
 
         self._detected_ip_timezone: str = ""
         self._effective_timezone: str = self._detect_system_timezone()
@@ -115,6 +127,10 @@ class SlideshowApp:
             for k, v in saved.items():
                 if hasattr(self.args, k) and v is not None:
                     setattr(self.args, k, v)
+            self.args.character_anim_enabled = bool(getattr(self.args, "character_anim_enabled", False))
+            self.args.character_anim_styles = normalize_character_anim_styles(
+                getattr(self.args, "character_anim_styles", None)
+            )
             if "albums" in saved and isinstance(saved.get("albums"), list):
                 self.args.albums = PhotoManager.normalize_gphotos_albums(saved["albums"])
             else:
@@ -192,6 +208,10 @@ class SlideshowApp:
         self._pending_slide_videos: Deque[Dict[str, Any]] = collections.deque()
         self._base_screen_surf: Optional[Any] = None
         self._last_pill_screen_rect: Optional[Tuple[int, int, int, int]] = None
+        self._active_char_anim: Optional[Dict[str, Any]] = None
+        self._active_wall_card_sprites: List[Tuple[Any, int, int]] = []
+        self._char_anim_start_ts: float = 0.0
+        self._char_prev_dirty_rects: List[Any] = []
 
         # Night mode sleep schedule (black screen to save power & eliminate glare)
         self.night_mode_enabled = not args.disable_night_mode
@@ -1327,6 +1347,7 @@ class SlideshowApp:
             if not pre_cards or max_end_ms <= 0:
                 return False
 
+            self._active_wall_card_sprites = [(c[0], c[1], c[2]) for c in pre_cards]
             fade_ms = 220.0
             start_ts = time.perf_counter()
             while True:
@@ -1367,6 +1388,133 @@ class SlideshowApp:
         except Exception as e:
             logger.debug("Photo wall fly-in animation error: %s", e)
             return False
+
+    def _render_char_overlay_tick(self, show_overlay: bool) -> None:
+        """
+        Incrementally composites active 2D characters onto `self.screen` using
+        dirty-rectangle restoration from `self._base_screen_surf` and tile/card Z-masking.
+        """
+        bundle = getattr(self, "_active_char_anim", None)
+        if not bundle or self._base_screen_surf is None or self.screen is None or not PYGAME_AVAILABLE:
+            return
+
+        screen_rect = self.screen.get_rect()
+        dirty_rects: List[Any] = []
+        for prev_r in getattr(self, "_char_prev_dirty_rects", []) or []:
+            try:
+                clamped = prev_r.clip(screen_rect)
+                if clamped.width > 0 and clamped.height > 0:
+                    self.screen.blit(self._base_screen_surf, clamped.topleft, clamped)
+                    dirty_rects.append(clamped)
+            except Exception:
+                pass
+
+        new_dirty_rects: List[Any] = []
+        elapsed_ms = max(0.0, (time.perf_counter() - float(getattr(self, "_char_anim_start_ts", 0.0) or 0.0)) * 1000.0)
+        rects = bundle.get("rects") or []
+        mode = bundle.get("mode", "grid")
+        cw = int(bundle.get("canvas_w", self.canvas_w))
+        ch = int(bundle.get("canvas_h", self.canvas_h))
+        rot_cache = bundle.setdefault("_rot_cache", {})
+        rot = int(getattr(self, "rotation", 0) or 0) % 360
+
+        def _blit_sprite_and_mask(log_sp: Any, log_cx: float, log_cy: float, occlude_from_idx: Optional[int]) -> None:
+            if log_sp is None:
+                return
+            key = (id(log_sp), rot)
+            rot_sp = rot_cache.get(key)
+            if rot_sp is None:
+                rot_sp = pygame.transform.rotate(log_sp, rot) if rot != 0 else log_sp
+                rot_cache[key] = rot_sp
+
+            lw, lh = log_sp.get_size()
+            lx = int(round(log_cx - lw * 0.5))
+            ly = int(round(log_cy - lh * 0.5))
+            sx, sy, _, _ = self._map_logical_sprite_to_screen(lx, ly, lw, lh, 0, 0)
+            rw, rh = rot_sp.get_size()
+            sp_rect = pygame.Rect(sx, sy, rw, rh).clip(screen_rect)
+            if sp_rect.width <= 0 or sp_rect.height <= 0:
+                return
+
+            self.screen.blit(rot_sp, (sx, sy))
+
+            if occlude_from_idx is not None and 0 <= occlude_from_idx < len(rects):
+                if mode == "grid":
+                    rx, ry, r_w, r_h = rects[occlude_from_idx]
+                    tx, ty, _, _ = self._map_logical_sprite_to_screen(rx, ry, r_w, r_h, 0, 0)
+                    tw, th = (r_h, r_w) if rot in (90, 270) else (r_w, r_h)
+                    occ = sp_rect.clip(pygame.Rect(tx, ty, tw, th))
+                    if occ.width > 0 and occ.height > 0:
+                        self.screen.blit(self._base_screen_surf, occ.topleft, occ)
+                elif mode == "photo-wall" and self._active_wall_card_sprites:
+                    for k in range(occlude_from_idx, len(self._active_wall_card_sprites)):
+                        card_sp, cdx, cdy = self._active_wall_card_sprites[k]
+                        c_rect = pygame.Rect(cdx, cdy, card_sp.get_width(), card_sp.get_height())
+                        inter = sp_rect.clip(c_rect)
+                        if inter.width > 0 and inter.height > 0:
+                            src_sub = pygame.Rect(inter.x - cdx, inter.y - cdy, inter.width, inter.height)
+                            self.screen.blit(card_sp, inter.topleft, src_sub)
+
+            if show_overlay and self._last_pill_screen_rect:
+                try:
+                    pill_r = pygame.Rect(self._last_pill_screen_rect)
+                    p_inter = sp_rect.clip(pill_r)
+                    if p_inter.width > 0 and p_inter.height > 0:
+                        self.screen.blit(self._base_screen_surf, p_inter.topleft, p_inter)
+                except Exception:
+                    pass
+
+            new_dirty_rects.append(sp_rect)
+            dirty_rects.append(sp_rect)
+
+        try:
+            peek = bundle.get("peek")
+            if peek and peek.get("poses") and elapsed_ms >= float(peek.get("start_delay_ms", 0)):
+                cyc_p = max(400, int(peek.get("cycle_ms", 3400)))
+                pe = (elapsed_ms - float(peek.get("start_delay_ms", 0))) % cyc_p
+                pa = max(0.0, math.sin((pe / float(cyc_p)) * math.pi))
+                p_idx = int(peek.get("card_idx", 0))
+                if 0 <= p_idx < len(rects):
+                    px, py, _ = compute_peekaboo_position(
+                        rects[p_idx],
+                        pa,
+                        int(peek.get("char_h", 130)),
+                        edge=str(peek.get("edge", "top")),
+                        edge_frac=float(peek.get("edge_frac", 0.70)),
+                    )
+                    poses = peek["poses"]
+                    pose_i = int(elapsed_ms / 140.0) % len(poses)
+                    _blit_sprite_and_mask(poses[pose_i], px, py, occlude_from_idx=p_idx)
+
+            trav = bundle.get("traveler")
+            if trav and trav.get("poses_fwd") and elapsed_ms >= float(trav.get("start_delay_ms", 0)):
+                cyc_t = max(500, int(trav.get("cycle_ms", 4200)))
+                cyc_u = ((elapsed_ms - float(trav.get("start_delay_ms", 0))) % cyc_t) / float(cyc_t)
+                ia = int(trav.get("from_idx", 0))
+                ib = int(trav.get("to_idx", 0))
+                if 0 <= ia < len(rects) and 0 <= ib < len(rects) and ia != ib:
+                    t_h = int(trav.get("char_h", 140))
+                    if mode == "photo-wall":
+                        pos, hop, _, _, _, z_layer, facing = compute_photo_wall_traveler_state(
+                            {"card": rects[ia]}, {"card": rects[ib]}, cyc_u, t_h
+                        )
+                    else:
+                        pos, hop, _, _, _, z_layer, facing = compute_grid_traveler_state(
+                            rects[ia], rects[ib], cyc_u, t_h, cw, ch
+                        )
+                    poses = trav["poses_fwd"] if facing == int(trav.get("base_facing", 1)) else trav["poses_rev"]
+                    pose_i = int(cyc_u * len(poses) * 3.0) % len(poses)
+                    occ = ia if z_layer == -1 else (ib if z_layer == -2 else None)
+                    _blit_sprite_and_mask(poses[pose_i], pos[0], pos[1] - hop, occlude_from_idx=occ)
+
+            self._char_prev_dirty_rects = new_dirty_rects
+            if dirty_rects:
+                if self.screen.get_flags() & pygame.DOUBLEBUF:
+                    pygame.display.flip()
+                else:
+                    pygame.display.update(dirty_rects)
+        except Exception as e:
+            logger.debug("Character overlay tick skipped: %s", e)
 
     def _run_slide_transition(
         self,
@@ -1472,6 +1620,9 @@ class SlideshowApp:
 
     def advance_slide(self):
         self.stop_video_playback()
+        self._active_char_anim = None
+        self._active_wall_card_sprites = []
+        self._char_prev_dirty_rects = []
         self.last_slide_switch = time.time()
         if not self.photo_manager:
             return
@@ -1486,6 +1637,11 @@ class SlideshowApp:
                 if hasattr(self.photo_manager, "consume_photo_wall_anim")
                 else None
             )
+            char_anim = (
+                self.photo_manager.consume_char_anim()
+                if hasattr(self.photo_manager, "consume_char_anim")
+                else None
+            )
             if wall_anim:
                 self._run_photo_wall_fly_in(
                     wall_anim,
@@ -1497,11 +1653,17 @@ class SlideshowApp:
             self.full_redraw_needed = True
             self.render_frame()
             self.last_slide_switch = time.time()
+            if char_anim and getattr(self.args, "character_anim_enabled", False) and not next_vids:
+                self._active_char_anim = char_anim
+                self._char_anim_start_ts = time.perf_counter()
             if next_vids:
                 self.start_slide_videos(next_vids)
 
     def previous_slide(self):
         self.stop_video_playback()
+        self._active_char_anim = None
+        self._active_wall_card_sprites = []
+        self._char_prev_dirty_rects = []
         self.last_slide_switch = time.time()
         if not self.photo_manager:
             return
@@ -2048,6 +2210,15 @@ class SlideshowApp:
                     pygame.display.update(tile_rect)
             except Exception as e:
                 logger.debug("Video frame blit error: %s", e)
+            return
+
+        if (
+            getattr(self, "_active_char_anim", None) is not None
+            and not self.is_night_mode
+            and not self.is_paused
+            and not self._video_playing
+        ):
+            self._render_char_overlay_tick(show_overlay)
 
     def _start_wifi_keepalive_daemon(self):
         """
@@ -2146,6 +2317,8 @@ class SlideshowApp:
             "media_count": items_count,
             "video_count": videos_count,
             "landscape_mode": self.args.landscape_mode,
+            "character_anim_enabled": bool(getattr(self.args, "character_anim_enabled", False)),
+            "character_anim_styles": normalize_character_anim_styles(getattr(self.args, "character_anim_styles", None)),
             "transition": self.transition,
             "slide_duration": self.slide_duration,
             "video_audio": bool(self.video_audio),
@@ -2188,6 +2361,8 @@ class SlideshowApp:
             "device_name": getattr(self.args, "device_name", ""),
             "language": getattr(self.args, "language", "en"),
             "landscape_mode": self.args.landscape_mode,
+            "character_anim_enabled": bool(getattr(self.args, "character_anim_enabled", False)),
+            "character_anim_styles": normalize_character_anim_styles(getattr(self.args, "character_anim_styles", None)),
             "transition": self.transition,
             "duration": self.slide_duration,
             "videos": self.args.videos,
@@ -2246,6 +2421,10 @@ class SlideshowApp:
             "mosaic-7", "sidebar-9", "mondrian-8", "grid-3-2-3", "single"
         ):
             clean["landscape_mode"] = str(data["landscape_mode"])
+        if "character_anim_enabled" in data:
+            clean["character_anim_enabled"] = bool(data["character_anim_enabled"])
+        if "character_anim_styles" in data:
+            clean["character_anim_styles"] = normalize_character_anim_styles(data.get("character_anim_styles"))
         if "transition" in data and str(data["transition"]) in self.VALID_TRANSITIONS:
             clean["transition"] = str(data["transition"])
         if "duration" in data:
@@ -2492,8 +2671,14 @@ class SlideshowApp:
                 old_mode = getattr(self.args, "landscape_mode", "collage")
                 old_fit = getattr(self.args, "fit", "contain-blur")
                 old_lang = str(getattr(self.args, "language", "en") or "en").strip().lower()
+                old_char_en = bool(getattr(self.args, "character_anim_enabled", False))
+                old_char_styles = normalize_character_anim_styles(getattr(self.args, "character_anim_styles", None))
                 for k, v in payload.items():
                     setattr(self.args, k, v)
+                self.args.character_anim_enabled = bool(getattr(self.args, "character_anim_enabled", False))
+                self.args.character_anim_styles = normalize_character_anim_styles(
+                    getattr(self.args, "character_anim_styles", None)
+                )
                 if "albums" in payload:
                     self.args.albums = PhotoManager.normalize_gphotos_albums(payload["albums"])
                     self.args.album = self.args.albums[0] if self.args.albums else "demo"
@@ -2563,15 +2748,24 @@ class SlideshowApp:
 
                 new_lang = str(getattr(self.args, "language", "en") or "en").strip().lower() or "en"
                 lang_changed = new_lang != old_lang
+                char_changed = (
+                    bool(getattr(self.args, "character_anim_enabled", False)) != old_char_en
+                    or list(getattr(self.args, "character_anim_styles", []) or []) != old_char_styles
+                )
                 layout_or_fit_changed = (
                     rotation_changed
                     or getattr(self.args, "landscape_mode", "collage") != old_mode
                     or getattr(self.args, "fit", "contain-blur") != old_fit
                     or (lang_changed and getattr(self.args, "landscape_mode", "collage") == "photo-wall")
+                    or (char_changed and getattr(self.args, "landscape_mode", "collage") != "single")
                 )
 
                 if self.photo_manager:
                     self.photo_manager.landscape_mode = self.args.landscape_mode
+                    self.photo_manager.character_anim_enabled = bool(getattr(self.args, "character_anim_enabled", False))
+                    self.photo_manager.character_anim_styles = normalize_character_anim_styles(
+                        getattr(self.args, "character_anim_styles", None)
+                    )
                     self.photo_manager.video_mode = self.args.videos
                     self.photo_manager.max_video_seconds = self.max_video_seconds
                     self.photo_manager.photo_fit = self.args.fit
@@ -2589,12 +2783,19 @@ class SlideshowApp:
                             daemon=True,
                         ).start()
                     else:
-                        if layout_or_fit_changed or lang_changed or "videos" in payload or "shuffle" in payload:
+                        if layout_or_fit_changed or lang_changed or char_changed or "videos" in payload or "shuffle" in payload:
                             with self.photo_manager._prefetch_lock:
                                 self.photo_manager.prefetched_surface = None
                                 self.photo_manager.prefetched_video_list = []
                                 if hasattr(self.photo_manager, "prefetched_photo_wall_anim"):
                                     self.photo_manager.prefetched_photo_wall_anim = None
+                                if hasattr(self.photo_manager, "prefetched_char_anim"):
+                                    self.photo_manager.prefetched_char_anim = None
+                        if char_changed and not getattr(self.args, "character_anim_enabled", False):
+                            self._active_char_anim = None
+                            self._active_wall_card_sprites = []
+                            self._char_prev_dirty_rects = []
+                            self.full_redraw_needed = True
                         if layout_or_fit_changed:
                             self.advance_slide()
                         else:
@@ -2649,6 +2850,8 @@ class SlideshowApp:
             hw_profile=self.hw_profile,
             on_album_connected=self._on_album_connected,
             language=getattr(self.args, "language", "en"),
+            character_anim_enabled=bool(getattr(self.args, "character_anim_enabled", False)),
+            character_anim_styles=getattr(self.args, "character_anim_styles", None),
         )
         initial_surf, initial_videos = self.photo_manager.get_initial_slide()
 
@@ -2676,10 +2879,18 @@ class SlideshowApp:
             if (self.photo_manager and hasattr(self.photo_manager, "consume_photo_wall_anim"))
             else None
         )
+        init_char_anim = (
+            self.photo_manager.consume_char_anim()
+            if (self.photo_manager and hasattr(self.photo_manager, "consume_char_anim"))
+            else None
+        )
         if init_wall_anim:
             prev_splash = self.screen.copy() if (self.screen is not None and PYGAME_AVAILABLE) else None
             self._run_photo_wall_fly_in(init_wall_anim, prev_screen_surf=prev_splash)
         self.render_frame()
+        if init_char_anim and getattr(self.args, "character_anim_enabled", False) and not self.current_video_list:
+            self._active_char_anim = init_char_anim
+            self._char_anim_start_ts = time.perf_counter()
         if self.current_video_list and not self.is_night_mode:
             self.start_slide_videos(self.current_video_list)
 
@@ -2716,7 +2927,8 @@ class SlideshowApp:
                 self.advance_slide()
 
             self.render_frame()
-            self.clock.tick(self.loop_hz)
+            char_live = getattr(self, "_active_char_anim", None) is not None and not self.is_paused
+            self.clock.tick(max(18, self.loop_hz) if char_live else self.loop_hz)
 
         self.stop_video_playback()
         if hasattr(self, "web_frame") and self.web_frame:

@@ -851,6 +851,10 @@ window.__runLayoutAudit = function(lang) {
       { id: 'peer1', is_self: false, device_name: 'kitchen-display-secondary-long-hostname', mdns_hostname: 'kitchen-display-secondary.tail0c75f9.ts.net', ip: '100.74.85.54', port: 8080, online: true, locked: false, edition: 'gphotos', platform: 'linux' }
     ]);
   }
+  if (typeof applyCharAnimStylesToUi === 'function') applyCharAnimStylesToUi(['chibi', 'doodle', 'astronaut', 'hero', 'party']);
+  const charToggle = document.getElementById('cfg-char-anim-enabled');
+  if (charToggle) charToggle.checked = true;
+  if (typeof syncCharAnimFieldsVisibility === 'function') syncCharAnimFieldsVisibility();
   if (typeof renderStatusSnapshot === 'function') {
     renderStatusSnapshot({
       is_night_mode: false, is_paused: false, is_demo_mode: false,
@@ -894,7 +898,7 @@ window.__runLayoutAudit = function(lang) {
       offenders.push({ scope: 'top-app-bar', right: Math.round(topBar.getBoundingClientRect().right), vw });
     }
     if (tab === 'display') {
-      for (const sel of ['.saved-album-pill', '.active-album-chip', '#active-album-title-badge', '#btn-add-album']) {
+      for (const sel of ['.saved-album-pill', '.active-album-chip', '#active-album-title-badge', '#btn-add-album', '.char-anim-chip']) {
         const node = document.querySelector(sel);
         if (!node || node.getBoundingClientRect().width <= 0 || node.getBoundingClientRect().height <= 0) {
           offenders.push({ missing: sel });
@@ -959,6 +963,17 @@ window.addEventListener('load', () => {{
 
         self.assertIn('<option value="photo-wall" data-i18n="opt_layout_photo_wall">', WEB_PORTAL_HTML)
         self.assertEqual(WEB_PORTAL_HTML.count("opt_layout_photo_wall:"), 6)
+
+    def test_character_addon_controls_and_six_language_i18n(self):
+        from photoframe.web_portal import WEB_PORTAL_HTML
+
+        self.assertIn('id="cfg-char-anim-enabled"', WEB_PORTAL_HTML)
+        self.assertIn('id="group-char-anim-styles"', WEB_PORTAL_HTML)
+        for style in ("chibi", "doodle", "astronaut", "hero", "party"):
+            self.assertIn(f'data-char-style="{style}"', WEB_PORTAL_HTML)
+            self.assertEqual(WEB_PORTAL_HTML.count(f"char_style_{style}:"), 6)
+        for key in ("lbl_char_anim_enabled", "hint_char_anim_styles", "lbl_char_anim_styles"):
+            self.assertEqual(WEB_PORTAL_HTML.count(f"{key}:"), 6)
 
 
 if __name__ == "__main__":

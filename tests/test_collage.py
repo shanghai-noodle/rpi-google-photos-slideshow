@@ -275,12 +275,20 @@ class TestPhotoWallLayout(unittest.TestCase):
         for i in range(len(slots)):
             x1, y1, w1, h1 = slots[i]["card"]
             r1, b1 = x1 + w1, y1 + h1
+            a1 = max(1, w1 * h1)
             for j in range(i + 1, len(slots)):
                 x2, y2, w2, h2 = slots[j]["card"]
                 r2, b2 = x2 + w2, y2 + h2
+                a2 = max(1, w2 * h2)
                 ox = min(r1, r2) - max(x1, x2)
                 oy = min(b1, b2) - max(y1, y2)
-                self.assertFalse(ox > 0 and oy > 0, f"{label}: cards {i} and {j} overlap ({slots[i]}, {slots[j]})")
+                if ox > 0 and oy > 0:
+                    ratio = (ox * oy) / float(min(a1, a2))
+                    self.assertLessEqual(
+                        ratio,
+                        PhotoManager.PHOTO_WALL_MAX_OVERLAP_RATIO,
+                        f"{label}: cards {i} and {j} overlap ratio {ratio:.3f} exceeds {PhotoManager.PHOTO_WALL_MAX_OVERLAP_RATIO}",
+                    )
 
     def test_photo_wall_geometry_all_orientations_and_counts(self):
         configs = [
@@ -406,13 +414,25 @@ class TestPhotoWallLayout(unittest.TestCase):
                             f"Card {i} did not start off-screen: rot={s['rot_bounds']} fly={s['fly_offset']}",
                         )
                     for i in range(len(slots)):
+                        ax, ay, aw, ah = slots[i]["card"]
                         ax0, ay0, ax1, ay1 = slots[i]["rot_bounds"]
                         for j in range(i + 1, len(slots)):
+                            bx, by, bw, bh = slots[j]["card"]
+                            uox = min(ax + aw, bx + bw) - max(ax, bx)
+                            uoy = min(ay + ah, by + bh) - max(ay, by)
+                            if uox > 0 and uoy > 0:
+                                uratio = (uox * uoy) / float(max(1, min(aw * ah, bw * bh)))
+                                self.assertLessEqual(uratio, PhotoManager.PHOTO_WALL_MAX_OVERLAP_RATIO)
                             bx0, by0, bx1, by1 = slots[j]["rot_bounds"]
-                            self.assertFalse(
-                                min(ax1, bx1) > max(ax0, bx0) and min(ay1, by1) > max(ay0, by0),
-                                f"Rotated bounds overlap for {cw}x{ch} v={variant}",
-                            )
+                            rox = min(ax1, bx1) - max(ax0, bx0)
+                            roy = min(ay1, by1) - max(ay0, by0)
+                            if rox > 0 and roy > 0:
+                                r_area_min = max(1, min((ax1 - ax0) * (ay1 - ay0), (bx1 - bx0) * (by1 - by0)))
+                                self.assertLess(
+                                    rox * roy / float(r_area_min),
+                                    0.24,
+                                    f"Rotated bounds excessive overlap for {cw}x{ch} v={variant}",
+                                )
 
         # 4. Localized date formatting across all 6 languages
         import datetime as _dt
@@ -454,9 +474,100 @@ class TestPhotoWallLayout(unittest.TestCase):
         self.assertGreater(sum(tl) / 3.0, 195)
         self.assertGreater(sum(tr) / 3.0, 195)
         # White mat above first inner photo rect (sample horizontally centered where tilt y-shift < 2px)
-        px0, py0, pw0, _ = rects[0]
+        px0, py0, pw0, _ = rects[-1]
         mat_px = canvas.getpixel((px0 + pw0 // 2, py0 - 8))
         self.assertGreater(min(mat_px), 240)
+
+        for pat in PhotoManager.PHOTO_WALL_BG_PATTERNS:
+            bg_pat = PhotoManager._make_photo_wall_canvas(
+                640, 360, pattern=pat, seed=77, source_images=[imgs[0][0], imgs[1][0]]
+            )
+            self.assertEqual(bg_pat.size, (640, 360))
+            self.assertGreater(sum(bg_pat.getpixel((8, 8))[:3]) / 3.0, 195)
+            self.assertGreater(sum(bg_pat.getpixel((630, 8))[:3]) / 3.0, 195)
+
+    def test_photo_wall_count_distribution_and_characters_addon(self):
+        import random as _rnd
+        from photoframe.characters import (
+            CHARACTER_ANIM_VALID_STYLES,
+            build_slide_character_bundle,
+            compute_grid_traveler_state,
+            compute_photo_wall_traveler_state,
+            detect_head_focus,
+            make_head_sticker,
+            normalize_character_anim_styles,
+            render_character_sprite,
+            stamp_static_character_on_pil,
+        )
+
+        rng = _rnd.Random(42)
+        for _ in range(30):
+            self.assertEqual(PhotoManager.pick_photo_wall_count(1, rng), 1)
+            self.assertIn(PhotoManager.pick_photo_wall_count(2, rng), (1, 2))
+        counts3 = [PhotoManager.pick_photo_wall_count(3, rng) for _ in range(400)]
+        self.assertEqual(set(counts3), {1, 2, 3})
+        self.assertTrue(48 <= counts3.count(1) <= 115, f"unexpected count(1)={counts3.count(1)}")
+        self.assertTrue(100 <= counts3.count(2) <= 185, f"unexpected count(2)={counts3.count(2)}")
+        self.assertTrue(135 <= counts3.count(3) <= 225, f"unexpected count(3)={counts3.count(3)}")
+
+        self.assertEqual(normalize_character_anim_styles(None), list(CHARACTER_ANIM_VALID_STYLES))
+        self.assertEqual(normalize_character_anim_styles([]), ["chibi"])
+        self.assertEqual(normalize_character_anim_styles(["invalid"]), ["chibi"])
+        self.assertEqual(normalize_character_anim_styles(["party", "doodle", "party", "bogus"]), ["doodle", "party"])
+
+        if not PIL_AVAILABLE or Image is None:
+            return
+        from PIL import ImageDraw as _IDraw
+
+        portrait = Image.new("RGB", (600, 800), (190, 210, 230))
+        d = _IDraw.Draw(portrait)
+        d.ellipse((190, 140, 410, 360), fill=(235, 195, 165), outline=(60, 45, 35), width=6)
+        d.ellipse((245, 215, 275, 245), fill=(40, 40, 45))
+        d.ellipse((325, 215, 355, 245), fill=(40, 40, 45))
+        cx_f, cy_f, r_f = detect_head_focus(portrait)
+        self.assertTrue(0.20 <= cx_f <= 0.80)
+        self.assertTrue(0.16 <= cy_f <= 0.60)
+        self.assertGreater(r_f, 0.15)
+
+        sticker = make_head_sticker(portrait, 72)
+        self.assertIsNotNone(sticker)
+        self.assertEqual(sticker.mode, "RGBA")
+        self.assertEqual(sticker.size[0], sticker.size[1])
+
+        for style in CHARACTER_ANIM_VALID_STYLES:
+            sp, anchor = render_character_sprite(sticker, height_px=140, walk_phase=1.2, wave_amount=0.8, style=style)
+            self.assertIsNotNone(sp, f"style={style}")
+            self.assertEqual(sp.mode, "RGBA")
+            self.assertGreater(sp.getbbox()[2] - sp.getbbox()[0], 20)
+            self.assertGreater(anchor[0], 0)
+
+        ca = {"card": (120, 160, 420, 560)}
+        cb = {"card": (620, 190, 420, 560)}
+        self.assertEqual(compute_photo_wall_traveler_state(ca, cb, 0.10, 140)[5], -1)
+        self.assertEqual(compute_photo_wall_traveler_state(ca, cb, 0.50, 140)[5], 1)
+        self.assertEqual(compute_photo_wall_traveler_state(ca, cb, 0.90, 140)[5], -2)
+
+        ga, gb = (40, 60, 900, 960), (960, 60, 920, 460)
+        self.assertEqual(compute_grid_traveler_state(ga, gb, 0.10, 140, 1920, 1080)[5], -1)
+        self.assertEqual(compute_grid_traveler_state(ga, gb, 0.50, 140, 1920, 1080)[5], 1)
+        self.assertEqual(compute_grid_traveler_state(ga, gb, 0.90, 140, 1920, 1080)[5], -2)
+
+        bundle = build_slide_character_bundle(
+            "grid", [ga, gb, (960, 540, 920, 480)], [portrait, portrait, portrait],
+            ["doodle", "hero"], 1920, 1080, exclude_indices=[1], seed=9,
+        )
+        self.assertIsNotNone(bundle)
+        self.assertNotIn(1, (bundle["traveler"]["from_idx"], bundle["traveler"]["to_idx"]))
+        self.assertIsNone(
+            build_slide_character_bundle("grid", [ga], [portrait], ["chibi"], 1920, 1080, exclude_indices=[0])
+        )
+
+        grid_img = Image.new("RGB", (1920, 1080), (24, 28, 36))
+        stamped = stamp_static_character_on_pil(
+            grid_img.copy(), "grid", [ga, gb], [portrait, portrait], ["astronaut", "party"], seed=5
+        )
+        self.assertEqual(stamped.size, (1920, 1080))
+        self.assertNotEqual(stamped.tobytes(), grid_img.tobytes())
 
 
 if __name__ == "__main__":

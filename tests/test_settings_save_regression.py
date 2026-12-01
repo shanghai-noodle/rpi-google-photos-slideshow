@@ -252,6 +252,26 @@ class TestSaveSettingsRegression(unittest.TestCase):
         self.assertTrue(res["ok"], res)
         self.assertEqual(self.store.get_settings().get("landscape_mode"), "photo-wall")
 
+    def test_character_anim_addon_persistence(self):
+        payload = dict(
+            self.BROWSER_PAYLOAD,
+            character_anim_enabled=True,
+            character_anim_styles=["hero", "doodle", "not_a_style", "hero"],
+        )
+        code, res, _ = self._request("/api/settings", "POST", payload, self.cookie)
+        self.assertEqual(code, 200, res)
+        self.assertTrue(res["ok"], res)
+        saved = self.store.get_settings()
+        self.assertTrue(saved.get("character_anim_enabled"))
+        self.assertEqual(saved.get("character_anim_styles"), ["doodle", "hero"])
+
+        payload_off = dict(self.BROWSER_PAYLOAD, character_anim_enabled=False)
+        code2, res2, _ = self._request("/api/settings", "POST", payload_off, self.cookie)
+        self.assertEqual(code2, 200, res2)
+        saved2 = self.store.get_settings()
+        self.assertFalse(saved2.get("character_anim_enabled"))
+        self.assertEqual(saved2.get("character_anim_styles"), ["doodle", "hero"])
+
 
 if __name__ == "__main__":
     unittest.main()

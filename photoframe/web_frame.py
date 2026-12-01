@@ -46,6 +46,7 @@ except ImportError:
     Image = ImageDraw = None
     PIL_AVAILABLE = False
 
+from .characters import stamp_static_character_on_pil
 from .hardware import logger
 from .mdns import get_active_mdns_hostname
 
@@ -2996,13 +2997,18 @@ class WebFrameController:
         if (style_override == "photo-wall") or (not style_override and landscape_mode == "photo-wall"):
             if hasattr(pm, "_render_photo_wall_slide"):
                 max_prints = int(getattr(pm, "PHOTO_WALL_MAX_ITEMS", 3))
+                target_prints = (
+                    pm.pick_photo_wall_count(max_prints)
+                    if hasattr(pm, "pick_photo_wall_count")
+                    else max_prints
+                )
                 wall_imgs: List[Any] = [first_img]
                 seen_wall_urls: Set[str] = set()
                 first_src = str(getattr(first_img, "_source_url", "") or "")
                 if first_src:
                     seen_wall_urls.add(pm._normalize_media_key(first_src) if hasattr(pm, "_normalize_media_key") else first_src)
                 for _ in range(6):
-                    if len(wall_imgs) >= max_prints:
+                    if len(wall_imgs) >= target_prints:
                         break
                     cand = pop_more_fn()
                     if cand is None:
@@ -3050,16 +3056,39 @@ class WebFrameController:
                     else:
                         date_pair = ("", "")
                     items_with_dates.append((im, date_pair))
+                char_en = bool(
+                    getattr(getattr(self.app, "args", None), "character_anim_enabled", False)
+                    or getattr(pm, "character_anim_enabled", False)
+                )
+                char_styles = (
+                    getattr(getattr(self.app, "args", None), "character_anim_styles", None)
+                    or getattr(pm, "character_anim_styles", None)
+                )
+                anim_bundle = None
                 try:
-                    wall_canvas, _ = pm._render_photo_wall_slide(
+                    res = pm._render_photo_wall_slide(
                         items_with_dates,
                         target_w,
                         target_h,
                         tilts=tilts,
                         lang=eff_lang,
+                        return_anim_bundle=char_en,
                     )
+                    if char_en and isinstance(res, tuple) and len(res) == 3:
+                        wall_canvas, _, anim_bundle = res
+                    else:
+                        wall_canvas = res[0]
                 except TypeError:
                     wall_canvas, _ = pm._render_photo_wall_slide(items_with_dates, target_w, target_h)
+                if char_en and wall_canvas is not None and anim_bundle and anim_bundle.get("cards"):
+                    stamp_static_character_on_pil(
+                        wall_canvas,
+                        "photo-wall",
+                        [c["card_rect"] for c in anim_bundle["cards"]],
+                        wall_imgs,
+                        char_styles,
+                        wall_card_sprites=[(c["sprite"], c["dst_x"], c["dst_y"]) for c in anim_bundle["cards"]],
+                    )
                 return wall_canvas
 
         if not style_override and landscape_mode in ("collage", "random", "auto"):
@@ -3140,6 +3169,16 @@ class WebFrameController:
         for idx, (x, y, cw, ch) in enumerate(cells):
             tile_img = chosen_tiles[idx % len(chosen_tiles)]
             pm._paste_rounded_tile(canvas, tile_img, x, y, cw, ch, radius=radius, border=True)
+        char_en = bool(
+            getattr(getattr(self.app, "args", None), "character_anim_enabled", False)
+            or getattr(pm, "character_anim_enabled", False)
+        )
+        if char_en and canvas is not None:
+            char_styles = (
+                getattr(getattr(self.app, "args", None), "character_anim_styles", None)
+                or getattr(pm, "character_anim_styles", None)
+            )
+            stamp_static_character_on_pil(canvas, "grid", cells, chosen_tiles, char_styles)
         return canvas
 
     @classmethod
