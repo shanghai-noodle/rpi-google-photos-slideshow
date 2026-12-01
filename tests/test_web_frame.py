@@ -849,12 +849,17 @@ class TestWebFrameUnit(unittest.TestCase):
             self.assertLessEqual(len(spy_pw.call_args[0][0]), 3)
 
             jpg_leg, eff_leg, w_leg, h_leg = self.app.web_frame.compose_client_slide_jpeg(
-                client_id="pw_leg", req_w=1024, req_h=768, query_profile="legacy"
+                client_id="pw_leg", req_w=1024, req_h=768, query_profile="legacy", lang_override="zh"
             )
             self.assertEqual(eff_leg, "legacy")
             self.assertEqual((w_leg, h_leg), (1024, 768))
             self.assertTrue(jpg_leg.startswith(b"\xff\xd8"))
             self.assertEqual(spy_pw.call_count, 2)
+            self.assertEqual(spy_pw.call_args[1].get("lang"), "zh")
+            self.assertIsNotNone(spy_pw.call_args[1].get("tilts"))
+
+        from photoframe.web_frame import WEB_FRAME_HTML
+        self.assertIn('&lang=" + encodeURIComponent(frameLang || "en")', WEB_FRAME_HTML)
 
 
 if __name__ == "__main__":

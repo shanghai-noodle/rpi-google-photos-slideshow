@@ -349,32 +349,113 @@ class TestPhotoWallLayout(unittest.TestCase):
         pm1._download_media_item = lambda _u: (only_img, None)
         called_counts = []
         orig_render = pm1._render_photo_wall_slide
-        def spy_render(items_with_dates, w, h, variant=None):
+        def spy_render(items_with_dates, w, h, *args, **kwargs):
             called_counts.append(len(items_with_dates))
-            return orig_render(items_with_dates, w, h, variant=variant)
+            return orig_render(items_with_dates, w, h, *args, **kwargs)
         pm1._render_photo_wall_slide = spy_render
         pm1._compose_photo_wall(first_item=(only_img, None))
         self.assertEqual(called_counts, [1])
+
+    def test_photo_wall_speed_damper_tilts_and_localized_dates(self):
+        # 1. Speed damper curve: f(0)=0, f(1)=1, clamped, monotonic, strictly decelerating
+        self.assertEqual(PhotoManager.photo_wall_damped_progress(-0.2), 0.0)
+        self.assertEqual(PhotoManager.photo_wall_damped_progress(0.0), 0.0)
+        self.assertEqual(PhotoManager.photo_wall_damped_progress(1.0), 1.0)
+        self.assertEqual(PhotoManager.photo_wall_damped_progress(1.4), 1.0)
+        samples = [PhotoManager.photo_wall_damped_progress(i / 10.0) for i in range(11)]
+        for i in range(10):
+            self.assertLess(samples[i], samples[i + 1])
+        d_early = samples[1] - samples[0]
+        d_mid = samples[5] - samples[4]
+        d_late = samples[10] - samples[9]
+        self.assertGreater(d_early, d_mid)
+        self.assertGreater(d_mid, d_late)
+
+        # 2. Varied tilts & video 0-deg lock
+        t0 = PhotoManager.pick_photo_wall_tilts(3, seed_index=0)
+        t1 = PhotoManager.pick_photo_wall_tilts(3, seed_index=1)
+        self.assertNotEqual(t0, t1)
+        for ang in t0 + t1:
+            self.assertLessEqual(abs(ang), PhotoManager.PHOTO_WALL_MAX_TILT_DEG)
+            self.assertGreaterEqual(abs(ang), 0.8)
+        t_vid = PhotoManager.pick_photo_wall_tilts(3, seed_index=0, fixed_zero_indices=(1,))
+        self.assertEqual(t_vid[1], 0.0)
+        self.assertNotEqual(t_vid[0], 0.0)
+        self.assertNotEqual(t_vid[2], 0.0)
+
+        # 3. Rotated AABBs inside canvas margins, zero overlap, strictly off-screen launch
+        for cw, ch in ((1920, 1080), (1080, 1920), (1280, 720), (768, 1024)):
+            for aspects in ([0.75], [1.33, 0.75], [0.75, 1.45, 0.75], [1.45, 1.50, 0.75]):
+                tilts = PhotoManager.pick_photo_wall_tilts(len(aspects), seed_index=2)
+                for variant in range(4):
+                    slots = PhotoManager.compute_photo_wall_cards(cw, ch, aspects, variant=variant, tilts=tilts)
+                    self.assertEqual(len(slots), len(aspects))
+                    for i, s in enumerate(slots):
+                        rx0, ry0, rx1, ry1 = s["rot_bounds"]
+                        self.assertGreaterEqual(rx0, 10)
+                        self.assertGreaterEqual(ry0, 10)
+                        self.assertLessEqual(rx1, cw - 10)
+                        self.assertLessEqual(ry1, ch - 10)
+                        fdx, fdy = s["fly_offset"]
+                        off_left = (rx1 + fdx) < 0
+                        off_right = (rx0 + fdx) > cw
+                        off_top = (ry1 + fdy) < 0
+                        off_bottom = (ry0 + fdy) > ch
+                        self.assertTrue(
+                            off_left or off_right or off_top or off_bottom,
+                            f"Card {i} did not start off-screen: rot={s['rot_bounds']} fly={s['fly_offset']}",
+                        )
+                    for i in range(len(slots)):
+                        ax0, ay0, ax1, ay1 = slots[i]["rot_bounds"]
+                        for j in range(i + 1, len(slots)):
+                            bx0, by0, bx1, by1 = slots[j]["rot_bounds"]
+                            self.assertFalse(
+                                min(ax1, bx1) > max(ax0, bx0) and min(ay1, by1) > max(ay0, by0),
+                                f"Rotated bounds overlap for {cw}x{ch} v={variant}",
+                            )
+
+        # 4. Localized date formatting across all 6 languages
+        import datetime as _dt
+        ts_jan = int(_dt.datetime(2020, 1, 15, 12, 0, 0).timestamp())
+        ts_mar = int(_dt.datetime(2021, 3, 8, 12, 0, 0).timestamp())
+        self.assertEqual(PhotoManager.format_photo_wall_date(ts_jan, "en"), ("15 JAN", "2020"))
+        self.assertEqual(PhotoManager.format_photo_wall_date(ts_jan, "zh"), ("1月15日", "2020年"))
+        self.assertEqual(PhotoManager.format_photo_wall_date(ts_jan, "ja"), ("1月15日", "2020年"))
+        self.assertEqual(PhotoManager.format_photo_wall_date(ts_jan, "ko"), ("1월 15일", "2020년"))
+        self.assertEqual(PhotoManager.format_photo_wall_date(ts_jan, "es"), ("15 ENE", "2020"))
+        self.assertEqual(PhotoManager.format_photo_wall_date(ts_mar, "de"), ("08. MÄR", "2021"))
+        self.assertEqual(PhotoManager.format_photo_wall_date(ts_jan, "zh-CN"), ("1月15日", "2020年"))
 
     def test_photo_wall_pil_pixel_fidelity(self):
         if not PIL_AVAILABLE or Image is None:
             return
         imgs = [
-            (Image.new("RGB", (900, 1200), (40, 90, 150)), ("12 JUN", "2018")),
-            (Image.new("RGB", (900, 1200), (150, 70, 50)), ("24 AUG", "2018")),
-            (Image.new("RGB", (900, 1200), (60, 130, 80)), ("02 JUN", "2019")),
+            (Image.new("RGB", (900, 1200), (40, 90, 150)), ("6月12日", "2018年")),
+            (Image.new("RGB", (900, 1200), (150, 70, 50)), ("8月24日", "2018年")),
+            (Image.new("RGB", (900, 1200), (60, 130, 80)), ("6月2日", "2019年")),
         ]
-        canvas, rects = PhotoManager._render_photo_wall_slide(imgs, 1920, 1080, variant=0)
+        tilts = PhotoManager.pick_photo_wall_tilts(3, seed_index=0)
+        canvas, rects, anim = PhotoManager._render_photo_wall_slide(
+            imgs, 1920, 1080, variant=0, tilts=tilts, lang="zh", return_anim_bundle=True
+        )
         self.assertEqual(canvas.size, (1920, 1080))
         self.assertEqual(len(rects), 3)
+        self.assertIsNotNone(anim)
+        self.assertEqual(anim["wall_bg"].size, (1920, 1080))
+        self.assertEqual([c["delay_ms"] for c in anim["cards"]], [0, 220, 440])
+        for c in anim["cards"]:
+            self.assertEqual(c["sprite"].mode, "RGBA")
+            self.assertTrue(c["fly_dx"] != 0 or c["fly_dy"] != 0)
+        self.assertIsNotNone(PhotoManager._load_photo_wall_font(18, lang="zh"))
+        self.assertIsNotNone(PhotoManager._load_photo_wall_font(18, lang="ko"))
         # Light matte gallery wall in corners (high luminance > 195)
         tl = canvas.getpixel((8, 8))
         tr = canvas.getpixel((1910, 8))
         self.assertGreater(sum(tl) / 3.0, 195)
         self.assertGreater(sum(tr) / 3.0, 195)
-        # White mat above first inner photo rect
-        px0, py0, _, _ = rects[0]
-        mat_px = canvas.getpixel((px0 + 10, py0 - 8))
+        # White mat above first inner photo rect (sample horizontally centered where tilt y-shift < 2px)
+        px0, py0, pw0, _ = rects[0]
+        mat_px = canvas.getpixel((px0 + pw0 // 2, py0 - 8))
         self.assertGreater(min(mat_px), 240)
 
 

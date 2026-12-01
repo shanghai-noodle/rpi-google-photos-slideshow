@@ -1228,6 +1228,146 @@ class SlideshowApp:
             logger.debug("Failed to compose transition surface: %s", e)
             return None
 
+    def _map_logical_sprite_to_screen(
+        self,
+        x: int,
+        y: int,
+        sw: int,
+        sh: int,
+        fly_dx: int,
+        fly_dy: int,
+    ) -> Tuple[int, int, int, int]:
+        """
+        Maps a logical-canvas sprite top-left `(x, y)` of size `(sw, sh)` and
+        fly-in offset `(fly_dx, fly_dy)` into rotated physical screen coordinates
+        `(dst_x, dst_y, scr_fly_dx, scr_fly_dy)`.
+        """
+        rot = int(getattr(self, "rotation", 0) or 0) % 360
+        if rot == 270:
+            return self.canvas_h - (y + sh), x, -fly_dy, fly_dx
+        if rot == 90:
+            return y, self.canvas_w - (x + sw), fly_dy, -fly_dx
+        if rot == 180:
+            return self.canvas_w - (x + sw), self.canvas_h - (y + sh), -fly_dx, -fly_dy
+        return x, y, fly_dx, fly_dy
+
+    def _run_photo_wall_fly_in(
+        self,
+        anim_bundle: Optional[Dict[str, Any]],
+        prev_surf: Any = None,
+        prev_screen_surf: Optional[Any] = None,
+    ) -> bool:
+        """
+        Animates each Photo Wall card flying in individually from off-screen in
+        staggered sequence using the decelerating speed-damper curve. Runs
+        automatically whenever a Photo Wall slide is shown (even when `transition == 'none'`).
+        """
+        if (
+            not anim_bundle
+            or self.screen is None
+            or not PYGAME_AVAILABLE
+            or self.is_night_mode
+        ):
+            return False
+        cards = anim_bundle.get("cards") or []
+        wall_bg = anim_bundle.get("wall_bg")
+        if wall_bg is None or not cards:
+            return False
+
+        try:
+            wall_bg_screen = (
+                pygame.transform.rotate(wall_bg, self.rotation)
+                if self.rotation != 0
+                else wall_bg
+            )
+            if pygame.display.get_surface():
+                try:
+                    wall_bg_screen = wall_bg_screen.convert()
+                except Exception:
+                    pass
+
+            prev_s = None
+            if prev_screen_surf is not None:
+                prev_s = prev_screen_surf.copy()
+            elif prev_surf is not None:
+                built_prev = self._compose_screen_surface(prev_surf)
+                if built_prev is not None:
+                    prev_s = built_prev.copy()
+
+            pre_cards = []
+            max_end_ms = 0
+            for card in cards:
+                sp = card.get("sprite")
+                if sp is None:
+                    continue
+                orig_w, orig_h = sp.get_size()
+                rot_sp = (
+                    pygame.transform.rotate(sp, self.rotation)
+                    if self.rotation != 0
+                    else sp
+                )
+                if pygame.display.get_surface():
+                    try:
+                        rot_sp = rot_sp.convert_alpha()
+                    except Exception:
+                        pass
+                dst_x, dst_y, scr_dx, scr_dy = self._map_logical_sprite_to_screen(
+                    int(card.get("dst_x", 0)),
+                    int(card.get("dst_y", 0)),
+                    orig_w,
+                    orig_h,
+                    int(card.get("fly_dx", 0)),
+                    int(card.get("fly_dy", 0)),
+                )
+                delay_ms = max(0, int(card.get("delay_ms", 0)))
+                dur_ms = max(120, int(card.get("duration_ms", 700)))
+                max_end_ms = max(max_end_ms, delay_ms + dur_ms)
+                pre_cards.append((rot_sp, dst_x, dst_y, scr_dx, scr_dy, delay_ms, dur_ms))
+
+            if not pre_cards or max_end_ms <= 0:
+                return False
+
+            fade_ms = 220.0
+            start_ts = time.perf_counter()
+            while True:
+                frame_start = time.perf_counter()
+                elapsed_ms = (frame_start - start_ts) * 1000.0
+                self.screen.blit(wall_bg_screen, (0, 0))
+
+                if prev_s is not None and elapsed_ms < fade_ms:
+                    fade_alpha = max(0, min(255, int(round(255.0 * (1.0 - elapsed_ms / fade_ms)))))
+                    if fade_alpha > 0:
+                        prev_s.set_alpha(fade_alpha)
+                        self.screen.blit(prev_s, (0, 0))
+
+                for rot_sp, dst_x, dst_y, scr_dx, scr_dy, delay_ms, dur_ms in pre_cards:
+                    raw_t = (elapsed_ms - delay_ms) / float(dur_ms)
+                    if raw_t <= 0.0:
+                        continue
+                    if raw_t >= 1.0:
+                        cur_x, cur_y = dst_x, dst_y
+                    else:
+                        p = PhotoManager.photo_wall_damped_progress(raw_t)
+                        cur_x = int(round(dst_x + scr_dx * (1.0 - p)))
+                        cur_y = int(round(dst_y + scr_dy * (1.0 - p)))
+                    self.screen.blit(rot_sp, (cur_x, cur_y))
+
+                pygame.display.flip()
+                try:
+                    pygame.event.pump()
+                except Exception:
+                    pass
+                if elapsed_ms >= max_end_ms:
+                    break
+                frame_dt = time.perf_counter() - frame_start
+                sleep_s = 0.022 - frame_dt
+                if sleep_s > 0:
+                    time.sleep(sleep_s)
+            return True
+        except Exception as e:
+            logger.debug("Photo wall fly-in animation error: %s", e)
+            return False
+
     def _run_slide_transition(
         self,
         prev_surf: Any,
@@ -1341,7 +1481,19 @@ class SlideshowApp:
         if next_surf:
             self.current_photo_surf = next_surf
             self.current_video_list = next_vids
-            self._run_slide_transition(prev_surf, next_surf, prev_screen_surf=prev_screen_surf)
+            wall_anim = (
+                self.photo_manager.consume_photo_wall_anim()
+                if hasattr(self.photo_manager, "consume_photo_wall_anim")
+                else None
+            )
+            if wall_anim:
+                self._run_photo_wall_fly_in(
+                    wall_anim,
+                    prev_surf=prev_surf,
+                    prev_screen_surf=prev_screen_surf,
+                )
+            else:
+                self._run_slide_transition(prev_surf, next_surf, prev_screen_surf=prev_screen_surf)
             self.full_redraw_needed = True
             self.render_frame()
             self.last_slide_switch = time.time()
@@ -2339,6 +2491,7 @@ class SlideshowApp:
                 )
                 old_mode = getattr(self.args, "landscape_mode", "collage")
                 old_fit = getattr(self.args, "fit", "contain-blur")
+                old_lang = str(getattr(self.args, "language", "en") or "en").strip().lower()
                 for k, v in payload.items():
                     setattr(self.args, k, v)
                 if "albums" in payload:
@@ -2408,10 +2561,13 @@ class SlideshowApp:
                         self.rotation, self.canvas_w, self.canvas_h
                     )
 
+                new_lang = str(getattr(self.args, "language", "en") or "en").strip().lower() or "en"
+                lang_changed = new_lang != old_lang
                 layout_or_fit_changed = (
                     rotation_changed
                     or getattr(self.args, "landscape_mode", "collage") != old_mode
                     or getattr(self.args, "fit", "contain-blur") != old_fit
+                    or (lang_changed and getattr(self.args, "landscape_mode", "collage") == "photo-wall")
                 )
 
                 if self.photo_manager:
@@ -2420,6 +2576,7 @@ class SlideshowApp:
                     self.photo_manager.max_video_seconds = self.max_video_seconds
                     self.photo_manager.photo_fit = self.args.fit
                     self.photo_manager.shuffle = bool(self.args.shuffle)
+                    self.photo_manager.language = new_lang
                     self.photo_manager._resync_interval = float(self.args.refresh_hours) * 3600.0
                     new_albums = list(getattr(self.args, "albums", []) or [])
                     if new_albums != old_albums:
@@ -2432,10 +2589,12 @@ class SlideshowApp:
                             daemon=True,
                         ).start()
                     else:
-                        if layout_or_fit_changed or "videos" in payload or "shuffle" in payload:
+                        if layout_or_fit_changed or lang_changed or "videos" in payload or "shuffle" in payload:
                             with self.photo_manager._prefetch_lock:
                                 self.photo_manager.prefetched_surface = None
                                 self.photo_manager.prefetched_video_list = []
+                                if hasattr(self.photo_manager, "prefetched_photo_wall_anim"):
+                                    self.photo_manager.prefetched_photo_wall_anim = None
                         if layout_or_fit_changed:
                             self.advance_slide()
                         else:
@@ -2489,6 +2648,7 @@ class SlideshowApp:
             cache_file=self.args.cache_file,
             hw_profile=self.hw_profile,
             on_album_connected=self._on_album_connected,
+            language=getattr(self.args, "language", "en"),
         )
         initial_surf, initial_videos = self.photo_manager.get_initial_slide()
 
@@ -2511,6 +2671,14 @@ class SlideshowApp:
         self.is_night_mode = False
         self._last_scheduled_state = self.is_within_night_schedule()
 
+        init_wall_anim = (
+            self.photo_manager.consume_photo_wall_anim()
+            if (self.photo_manager and hasattr(self.photo_manager, "consume_photo_wall_anim"))
+            else None
+        )
+        if init_wall_anim:
+            prev_splash = self.screen.copy() if (self.screen is not None and PYGAME_AVAILABLE) else None
+            self._run_photo_wall_fly_in(init_wall_anim, prev_screen_surf=prev_splash)
         self.render_frame()
         if self.current_video_list and not self.is_night_mode:
             self.start_slide_videos(self.current_video_list)

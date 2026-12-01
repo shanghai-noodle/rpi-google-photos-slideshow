@@ -557,6 +557,32 @@ class TestAppDisplayRotationAndNightMode(unittest.TestCase):
             self.assertEqual(cmd[vol_idx + 1], "11")
             self.assertIn("/tmp/v.mp4", cmd)
 
+    def test_map_logical_sprite_to_screen_all_rotations(self):
+        _, std_prof = detect_hardware_profile("standard")
+        for rot, c_w, c_h, expected in (
+            (0, 1920, 1080, (100, 50, -400, 30)),
+            (90, 1080, 1920, (50, 1080 - 300, 30, 400)),
+            (180, 1920, 1080, (1920 - 300, 1080 - 350, 400, -30)),
+            (270, 1080, 1920, (1920 - 350, 100, -30, -400)),
+        ):
+            args = parse_args(["--album", "demo", "--rotate", str(rot), "--width", "1920", "--height", "1080", "--web-port", "0"])
+            app = SlideshowApp(args, hw_profile=std_prof, config_store=self.store)
+            app.canvas_w = c_w
+            app.canvas_h = c_h
+            self.assertEqual(app._map_logical_sprite_to_screen(100, 50, 200, 300, -400, 30), expected)
+
+        # Updating language while in photo-wall mode clears prefetch and advances slide
+        args_pw = parse_args(["--album", "demo", "--landscape-mode", "photo-wall", "--web-port", "0"])
+        app_pw = SlideshowApp(args_pw, hw_profile=std_prof, config_store=self.store)
+        pm = PhotoManager(1920, 1080, album_url="demo", landscape_mode="photo-wall", auto_refresh=False)
+        app_pw.photo_manager = pm
+        adv_calls = []
+        app_pw.advance_slide = lambda: adv_calls.append(1)
+        app_pw.update_and_persist_settings({"language": "ja"})
+        app_pw._process_web_actions()
+        self.assertEqual(pm.language, "ja")
+        self.assertEqual(len(adv_calls), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

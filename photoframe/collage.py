@@ -57,7 +57,31 @@ class PhotoManager(GooglePhotosMixin):
     )
 
     PHOTO_WALL_MAX_ITEMS = 3
-    _PHOTO_WALL_FONT_CACHE: Dict[int, Any] = {}
+    PHOTO_WALL_CARD_STAGGER_MS = 220
+    PHOTO_WALL_CARD_DURATION_MS = 700
+    PHOTO_WALL_MAX_TILT_DEG = 5.5
+    PHOTO_WALL_TILT_PRESETS_3 = (
+        (-3.6, 1.4, -2.8),
+        (2.8, -3.2, 2.2),
+        (-2.2, 3.8, -1.6),
+        (3.4, -1.8, -3.5),
+        (-4.0, 2.4, 3.1),
+        (1.9, -3.9, 2.6),
+    )
+    PHOTO_WALL_TILT_PRESETS_2 = (
+        (-3.2, 2.8),
+        (2.9, -3.4),
+        (-2.4, -3.1),
+        (3.3, 2.1),
+    )
+    PHOTO_WALL_TILT_PRESETS_1 = (
+        (-2.4,),
+        (2.2,),
+    )
+    _PHOTO_WALL_MONTHS_EN = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
+    _PHOTO_WALL_MONTHS_ES = ("ENE", "FEB", "MAR", "ABR", "MAY", "JUN", "JUL", "AGO", "SEP", "OCT", "NOV", "DIC")
+    _PHOTO_WALL_MONTHS_DE = ("JAN", "FEB", "MÄR", "APR", "MAI", "JUN", "JUL", "AUG", "SEP", "OKT", "NOV", "DEZ")
+    _PHOTO_WALL_FONT_CACHE: Dict[Tuple[int, str], Any] = {}
 
     def __init__(
         self,
@@ -76,6 +100,7 @@ class PhotoManager(GooglePhotosMixin):
         auto_refresh: bool = True,
         on_album_connected: Optional[Any] = None,
         album_urls: Optional[List[str]] = None,
+        language: str = "en",
     ):
         self.target_w = target_w
         self.target_h = target_h
@@ -98,6 +123,7 @@ class PhotoManager(GooglePhotosMixin):
         self.shuffle = shuffle
         self.photo_fit = photo_fit
         self.landscape_mode = landscape_mode
+        self.language = str(language or "en").strip().lower() or "en"
         self.video_mode = video_mode if shutil.which("ffmpeg") else ("skip" if video_mode == "play" else video_mode)
         self.max_video_seconds = max(3.0, float(max_video_seconds))
         self._resync_interval = max(0.0, resync_hours * 3600.0)
@@ -139,8 +165,12 @@ class PhotoManager(GooglePhotosMixin):
 
         self.current_surface: Optional[Any] = None
         self.current_video_list: List[Dict[str, Any]] = []
+        self.current_photo_wall_anim: Optional[Dict[str, Any]] = None
         self.prefetched_surface: Optional[Any] = None
         self.prefetched_video_list: List[Dict[str, Any]] = []
+        self.prefetched_photo_wall_anim: Optional[Dict[str, Any]] = None
+        self._last_built_photo_wall_anim: Optional[Dict[str, Any]] = None
+        self._photo_wall_tilt_seq: int = 0
         self._is_prefetching = False
         self._prefetch_lock = threading.Lock()
 
@@ -886,10 +916,74 @@ class PhotoManager(GooglePhotosMixin):
     # --------------------------------------------------------------------------
 
     @staticmethod
-    def format_photo_wall_date(ts_val: Any) -> Tuple[str, str]:
+    def photo_wall_damped_progress(t: float) -> float:
         """
-        Formats a media timestamp (seconds or milliseconds since epoch) into
-        `(DAY_MON, YEAR)` such as `("12 JUN", "2018")`, or `("", "")` if undated.
+        Decelerating speed-damper easing curve on `[0.0, 1.0]`:
+        `f(t) = 1.0 - ((1.0 - t) ** 2.5) * exp(-2.0 * t)`.
+        Starts fast (`f'(0) = 4.5`) and asymptotically damps to zero velocity
+        at rest (`f'(1) = 0.0`) with strictly monotonic progress and zero overshoot.
+        """
+        clamped = max(0.0, min(1.0, float(t)))
+        if clamped <= 0.0:
+            return 0.0
+        if clamped >= 1.0:
+            return 1.0
+        return 1.0 - ((1.0 - clamped) ** 2.5) * math.exp(-2.0 * clamped)
+
+    @staticmethod
+    def _compute_rotated_aabb(cw: int, ch: int, tilt_deg: float) -> Tuple[int, int]:
+        """Returns `(rot_w, rot_h)` integer axis-aligned bounding box for `(cw, ch)` tilted by `tilt_deg`."""
+        rad = abs(math.radians(float(tilt_deg)))
+        cos_a = abs(math.cos(rad))
+        sin_a = abs(math.sin(rad))
+        rot_w = int(math.ceil(cw * cos_a + ch * sin_a))
+        rot_h = int(math.ceil(cw * sin_a + ch * cos_a))
+        return max(1, rot_w), max(1, rot_h)
+
+    @classmethod
+    def pick_photo_wall_tilts(
+        cls,
+        count: int,
+        seed_index: int = 0,
+        fixed_zero_indices: Optional[Any] = None,
+        jitter_deg: float = 0.0,
+    ) -> Tuple[float, ...]:
+        """
+        Selects varied per-card tilt angles (degrees) for a `photo-wall` print
+        combination. Card indices in `fixed_zero_indices` (e.g., active videos)
+        remain at `0.0` degrees so unrotated video overlays stay aligned.
+        """
+        n = max(1, min(cls.PHOTO_WALL_MAX_ITEMS, int(count)))
+        if n == 1:
+            presets = cls.PHOTO_WALL_TILT_PRESETS_1
+        elif n == 2:
+            presets = cls.PHOTO_WALL_TILT_PRESETS_2
+        else:
+            presets = cls.PHOTO_WALL_TILT_PRESETS_3
+        base = presets[int(seed_index) % len(presets)]
+        fixed = set(fixed_zero_indices or ())
+        max_tilt = float(cls.PHOTO_WALL_MAX_TILT_DEG)
+        result: List[float] = []
+        for i in range(n):
+            if i in fixed:
+                result.append(0.0)
+                continue
+            angle = float(base[i])
+            if jitter_deg > 0.0:
+                angle += random.uniform(-float(jitter_deg), float(jitter_deg))
+                if abs(angle) < 0.8:
+                    angle = 0.8 if base[i] >= 0 else -0.8
+            angle = max(-max_tilt, min(max_tilt, angle))
+            result.append(round(angle, 2))
+        return tuple(result)
+
+    @classmethod
+    def format_photo_wall_date(cls, ts_val: Any, lang: str = "en") -> Tuple[str, str]:
+        """
+        Formats a media timestamp (seconds or milliseconds since epoch) into a
+        localized `(DATE_LEFT, DATE_RIGHT)` pair aligned with the frame's
+        `language` setting (`en`, `zh`, `ja`, `ko`, `es`, `de`), or `("", "")`
+        if undated.
         """
         try:
             raw = int(ts_val or 0)
@@ -900,9 +994,19 @@ class PhotoManager(GooglePhotosMixin):
             return ("", "")
         try:
             dt = datetime.datetime.fromtimestamp(ts_sec)
-            return (dt.strftime("%d %b").upper(), dt.strftime("%Y"))
         except Exception:
             return ("", "")
+        lang_norm = str(lang or "en").strip().lower().split("-")[0].split("_")[0]
+        m_idx = dt.month - 1
+        if lang_norm in ("zh", "ja"):
+            return (f"{dt.month}月{dt.day}日", f"{dt.year}年")
+        if lang_norm == "ko":
+            return (f"{dt.month}월 {dt.day}일", f"{dt.year}년")
+        if lang_norm == "es":
+            return (f"{dt.day:02d} {cls._PHOTO_WALL_MONTHS_ES[m_idx]}", f"{dt.year}")
+        if lang_norm == "de":
+            return (f"{dt.day:02d}. {cls._PHOTO_WALL_MONTHS_DE[m_idx]}", f"{dt.year}")
+        return (f"{dt.day:02d} {cls._PHOTO_WALL_MONTHS_EN[m_idx]}", f"{dt.year}")
 
     def _lookup_item_timestamp(self, source_url: str) -> int:
         if not source_url:
@@ -939,11 +1043,12 @@ class PhotoManager(GooglePhotosMixin):
         target_h: int,
         photo_aspects: List[float],
         variant: int = 0,
-    ) -> List[Dict[str, Tuple[int, int, int, int]]]:
+        tilts: Optional[Any] = None,
+    ) -> List[Dict[str, Any]]:
         """
-        Computes up to 3 axis-aligned, non-overlapping framed print slots
-        (`{"card": (cx, cy, cw, ch), "photo": (px, py, pw, ph)}`) over a light
-        gallery wall for both horizontal (`W >= H`) and portrait (`H > W`) screens.
+        Computes up to 3 non-overlapping framed print slots over a light gallery wall
+        for both horizontal (`W >= H`) and portrait (`H > W`) screens. Each slot
+        contains `"card"`, `"photo"`, `"tilt_deg"`, `"rot_bounds"`, and `"fly_offset"`.
         """
         W = max(120, int(target_w))
         H = max(120, int(target_h))
@@ -953,7 +1058,7 @@ class PhotoManager(GooglePhotosMixin):
         ]
         n = len(aspects)
         v = int(variant) % 4
-        slots: List[Optional[Dict[str, Tuple[int, int, int, int]]]] = [None] * n
+        slots: List[Optional[Dict[str, Any]]] = [None] * n
 
         def card_ar_for_photo(a: float, lo: float, hi: float) -> float:
             ca = max(lo, min(hi, a))
@@ -1170,7 +1275,121 @@ class PhotoManager(GooglePhotosMixin):
                         slots[p_idx] = cls._make_photo_wall_card_slot(cur_px, py_slot, p_cws[j], p_chs[j])
                         cur_px += p_cws[j] + gap_x
 
-        return [s for s in slots if s is not None]
+        resolved: List[Dict[str, Any]] = [s for s in slots if s is not None]
+        raw_tilts = list(tilts) if tilts is not None else [0.0] * len(resolved)
+        safe_margin = min(10, mx, my)
+        max_expand_x = int(math.floor(gap_x * 0.42))
+        max_expand_y = int(math.floor(gap_y * 0.42))
+
+        for idx, slot in enumerate(resolved):
+            tilt_deg = float(raw_tilts[idx]) if idx < len(raw_tilts) else 0.0
+            tilt_deg = max(-float(cls.PHOTO_WALL_MAX_TILT_DEG), min(float(cls.PHOTO_WALL_MAX_TILT_DEG), tilt_deg))
+            cx, cy, cw, ch = slot["card"]
+            center_x = cx + cw / 2.0
+            center_y = cy + ch / 2.0
+
+            if abs(tilt_deg) > 1e-4:
+                rot_w, rot_h = cls._compute_rotated_aabb(cw, ch, tilt_deg)
+                max_rot_w = cw + max_expand_x
+                max_rot_h = ch + max_expand_y
+                if rot_w > max_rot_w or rot_h > max_rot_h:
+                    scale_f = min(max_rot_w / float(rot_w), max_rot_h / float(rot_h)) * 0.985
+                    new_cw = max(24, int(math.floor(cw * scale_f)))
+                    new_ch = max(28, int(math.floor(ch * scale_f)))
+                    new_cx = int(round(center_x - new_cw / 2.0))
+                    new_cy = int(round(center_y - new_ch / 2.0))
+                    slot = cls._make_photo_wall_card_slot(new_cx, new_cy, new_cw, new_ch)
+                    cx, cy, cw, ch = slot["card"]
+                    center_x = cx + cw / 2.0
+                    center_y = cy + ch / 2.0
+                    rot_w, rot_h = cls._compute_rotated_aabb(cw, ch, tilt_deg)
+            else:
+                rot_w, rot_h = cw, ch
+
+            rx0 = int(round(center_x - rot_w / 2.0))
+            ry0 = int(round(center_y - rot_h / 2.0))
+            rx1 = rx0 + rot_w
+            ry1 = ry0 + rot_h
+
+            shift_x = 0
+            if rx0 < safe_margin:
+                shift_x = safe_margin - rx0
+            elif rx1 > W - safe_margin:
+                shift_x = (W - safe_margin) - rx1
+            shift_y = 0
+            if ry0 < safe_margin:
+                shift_y = safe_margin - ry0
+            elif ry1 > H - safe_margin:
+                shift_y = (H - safe_margin) - ry1
+
+            if shift_x or shift_y:
+                cx += shift_x
+                cy += shift_y
+                px, py, pw, ph = slot["photo"]
+                slot = {
+                    "card": (cx, cy, cw, ch),
+                    "photo": (px + shift_x, py + shift_y, pw, ph),
+                }
+                rx0 += shift_x
+                rx1 += shift_x
+                ry0 += shift_y
+                ry1 += shift_y
+
+            slot["tilt_deg"] = round(tilt_deg, 2)
+            slot["rot_bounds"] = (int(rx0), int(ry0), int(rx1), int(ry1))
+            resolved[idx] = slot
+
+        # Assign distinct, strictly off-screen fly-in vectors for each card
+        m = len(resolved)
+        dirs: List[str] = ["bottom"] * m
+        if m == 1:
+            dirs[0] = ("bottom", "left", "right", "top")[v % 4]
+        elif m == 2:
+            if W >= H:
+                dirs = ["left", "right"] if v % 2 == 0 else ["top", "bottom"]
+            else:
+                dirs = ["top", "bottom"] if v % 2 == 0 else ["left", "right"]
+        else:
+            centers = [
+                ((s["rot_bounds"][0] + s["rot_bounds"][2]) * 0.5, (s["rot_bounds"][1] + s["rot_bounds"][3]) * 0.5)
+                for s in resolved
+            ]
+            if W >= H:
+                order_x = sorted(range(m), key=lambda k: centers[k][0])
+                dirs[order_x[0]] = "left"
+                dirs[order_x[-1]] = "right"
+                mid_idx = order_x[1]
+                dirs[mid_idx] = "top" if centers[mid_idx][1] < H * 0.45 else "bottom"
+            else:
+                order_y = sorted(range(m), key=lambda k: centers[k][1])
+                dirs[order_y[0]] = "top"
+                dirs[order_y[-1]] = "bottom"
+                mid_idx = order_y[1]
+                dirs[mid_idx] = "left" if centers[mid_idx][0] < W * 0.5 else "right"
+
+        for idx, slot in enumerate(resolved):
+            cx, cy, cw, ch = slot["card"]
+            rx0, ry0, rx1, ry1 = slot["rot_bounds"]
+            min_dim = min(cw, ch)
+            shadow_margin = max(24, int(round(min(W, H) * 0.04))) + max(12, int(round(min_dim * 0.09)))
+            ccx = (rx0 + rx1) * 0.5
+            ccy = (ry0 + ry1) * 0.5
+            direction = dirs[idx]
+            if direction == "left":
+                fly_dx = -(rx1 + shadow_margin)
+                fly_dy = int(round((ccy - H * 0.5) * 0.14))
+            elif direction == "right":
+                fly_dx = (W + shadow_margin) - rx0
+                fly_dy = int(round((ccy - H * 0.5) * 0.14))
+            elif direction == "top":
+                fly_dx = int(round((ccx - W * 0.5) * 0.14))
+                fly_dy = -(ry1 + shadow_margin)
+            else:  # bottom
+                fly_dx = int(round((ccx - W * 0.5) * 0.14))
+                fly_dy = (H + shadow_margin) - ry0
+            slot["fly_offset"] = (int(fly_dx), int(fly_dy))
+
+        return resolved
 
     @staticmethod
     def _make_photo_wall_canvas(target_w: int, target_h: int) -> Any:
@@ -1203,21 +1422,47 @@ class PhotoManager(GooglePhotosMixin):
             return Image.new("RGB", (target_w, target_h), (226, 231, 237))
 
     @classmethod
-    def _load_photo_wall_font(cls, font_px: int) -> Any:
+    def _load_photo_wall_font(cls, font_px: int, lang: str = "en") -> Any:
         if not PIL_AVAILABLE or not ImageFont:
             return None
         size = max(10, int(font_px))
-        cached = cls._PHOTO_WALL_FONT_CACHE.get(size)
+        lang_norm = str(lang or "en").strip().lower().split("-")[0].split("_")[0]
+        script = "ko" if lang_norm == "ko" else ("cjk" if lang_norm in ("zh", "ja") else "latin")
+        cache_key = (size, script)
+        cached = cls._PHOTO_WALL_FONT_CACHE.get(cache_key)
         if cached is not None:
             return cached
-        candidates = (
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-            "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
-            "/System/Library/Fonts/Helvetica.ttc",
-            "/System/Library/Fonts/SFNS.ttf",
-            "/Library/Fonts/Arial.ttf",
-        )
+        if script == "ko":
+            candidates = (
+                "/usr/share/fonts/truetype/unfonts-core/UnDotum.ttf",
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/truetype/noto/NotoSansKR-Regular.otf",
+                "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+                "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+                "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+                "/Library/Fonts/Arial Unicode.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            )
+        elif script == "cjk":
+            candidates = (
+                "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+                "/System/Library/Fonts/PingFang.ttc",
+                "/System/Library/Fonts/STHeiti Medium.ttc",
+                "/Library/Fonts/Arial Unicode.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            )
+        else:
+            candidates = (
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+                "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+                "/System/Library/Fonts/Helvetica.ttc",
+                "/System/Library/Fonts/SFNS.ttf",
+                "/Library/Fonts/Arial.ttf",
+            )
         font_obj = None
         for path in candidates:
             if os.path.exists(path):
@@ -1232,8 +1477,117 @@ class PhotoManager(GooglePhotosMixin):
             except Exception:
                 font_obj = None
         if font_obj is not None:
-            cls._PHOTO_WALL_FONT_CACHE[size] = font_obj
+            cls._PHOTO_WALL_FONT_CACHE[cache_key] = font_obj
         return font_obj
+
+    @classmethod
+    def _render_photo_wall_card_sprite(
+        cls,
+        img: Any,
+        date_pair: Tuple[str, str],
+        slot: Dict[str, Any],
+        lang: str = "en",
+    ) -> Tuple[Any, int, int]:
+        """
+        Renders a single white-framed Polaroid/gallery print with soft drop
+        shadow and localized bottom-chin date into an RGBA sprite rotated by
+        `slot["tilt_deg"]`. Returns `(rot_sprite, dst_x, dst_y)`.
+        """
+        cx, cy, cw, ch = slot["card"]
+        px, py, pw, ph = slot["photo"]
+        tilt_deg = float(slot.get("tilt_deg", 0.0) or 0.0)
+        date_left, date_right = date_pair
+        rel_px = px - cx
+        rel_py = py - cy
+
+        min_dim = min(cw, ch)
+        dx = max(4, int(round(min_dim * 0.015)))
+        dy = max(6, int(round(min_dim * 0.024)))
+        blur_r = max(4, int(round(min_dim * 0.026)))
+        pad_s = blur_r * 2 + max(dx, dy) + 6
+
+        patch_w = cw + 2 * pad_s
+        patch_h = ch + 2 * pad_s
+        resample = Image.Resampling.BILINEAR if (PIL_AVAILABLE and Image and hasattr(Image, "Resampling")) else 2
+        bicubic = Image.Resampling.BICUBIC if (PIL_AVAILABLE and Image and hasattr(Image, "Resampling")) else (
+            Image.BICUBIC if (PIL_AVAILABLE and Image and hasattr(Image, "BICUBIC")) else resample
+        )
+
+        # Build upright RGBA sprite seeded with shadow RGB so edges anti-alias cleanly
+        sprite = Image.new("RGBA", (patch_w, patch_h), (24, 32, 44, 0))
+        half_w = max(8, patch_w // 2)
+        half_h = max(8, patch_h // 2)
+        sh_x0 = max(1, (pad_s + dx) // 2)
+        sh_y0 = max(1, (pad_s + dy) // 2)
+        sh_x1 = min(half_w - 2, max(sh_x0 + 1, (pad_s + dx + cw) // 2))
+        sh_y1 = min(half_h - 2, max(sh_y0 + 1, (pad_s + dy + ch) // 2))
+
+        sh_mask = Image.new("L", (half_w, half_h), 0)
+        sh_draw = ImageDraw.Draw(sh_mask)
+        sh_draw.rectangle((sh_x0, sh_y0, sh_x1, sh_y1), fill=96)
+        sh_mask = sh_mask.filter(ImageFilter.GaussianBlur(max(2, blur_r // 2)))
+        sh_mask = sh_mask.resize((patch_w, patch_h), resample)
+        sprite.putalpha(sh_mask)
+
+        sdraw = ImageDraw.Draw(sprite)
+        # Crisp white gallery/Polaroid paper mat with delicate edge bevel
+        sdraw.rectangle(
+            (pad_s, pad_s, pad_s + cw - 1, pad_s + ch - 1),
+            fill=(252, 253, 255, 255),
+            outline=(212, 218, 226, 255),
+            width=1,
+        )
+
+        fitted = cls._smart_crop_fit(img, pw, ph)
+        if fitted.mode != "RGBA":
+            fitted = fitted.convert("RGBA")
+        sprite.paste(fitted, (pad_s + rel_px, pad_s + rel_py))
+
+        sdraw.rectangle(
+            (pad_s + rel_px, pad_s + rel_py, pad_s + rel_px + pw - 1, pad_s + rel_py + ph - 1),
+            outline=(224, 228, 234, 255),
+            width=1,
+        )
+
+        if date_left or date_right:
+            chin_top = pad_s + rel_py + ph
+            chin_bot = pad_s + ch
+            chin_h = max(12, chin_bot - chin_top)
+            font_px = max(10, min(28, int(round(chin_h * 0.44))))
+            font = cls._load_photo_wall_font(font_px, lang=lang)
+            text_color = (104, 114, 126, 255)
+            inset_pad = max(1, int(round(font_px * 0.1)))
+
+            def _measure(txt: str) -> Tuple[int, int, int]:
+                if not txt:
+                    return (0, 0, 0)
+                try:
+                    bb = sdraw.textbbox((0, 0), txt, font=font)
+                    return (bb[2] - bb[0], bb[3] - bb[1], bb[1])
+                except Exception:
+                    return (len(txt) * max(6, font_px // 2), font_px, 0)
+
+            lw, lh, ltop = _measure(date_left)
+            rw, rh, rtop = _measure(date_right)
+            if date_left:
+                ly = chin_top + (chin_h - lh) // 2 - ltop
+                sdraw.text((pad_s + rel_px + inset_pad, ly), date_left, fill=text_color, font=font)
+            if date_right and (lw + rw + inset_pad * 2 + 6 <= pw):
+                ry = chin_top + (chin_h - rh) // 2 - rtop
+                sdraw.text((pad_s + rel_px + pw - rw - inset_pad, ry), date_right, fill=text_color, font=font)
+
+        if abs(tilt_deg) > 1e-4:
+            # PIL rotate is CCW for positive angles; negate so +tilt_deg matches clockwise screen tilt
+            rot_sprite = sprite.rotate(-tilt_deg, resample=bicubic, expand=True, fillcolor=(0, 0, 0, 0))
+            del sprite
+        else:
+            rot_sprite = sprite
+
+        card_center_x = cx + cw / 2.0
+        card_center_y = cy + ch / 2.0
+        dst_x = int(round(card_center_x - rot_sprite.width / 2.0))
+        dst_y = int(round(card_center_y - rot_sprite.height / 2.0))
+        return rot_sprite, dst_x, dst_y
 
     @classmethod
     def _render_photo_wall_slide(
@@ -1242,16 +1596,27 @@ class PhotoManager(GooglePhotosMixin):
         target_w: int,
         target_h: int,
         variant: Optional[int] = None,
-    ) -> Tuple[Any, List[Tuple[int, int, int, int]]]:
+        tilts: Optional[Any] = None,
+        lang: str = "en",
+        return_anim_bundle: bool = False,
+    ) -> Any:
         """
-        Renders up to 3 physical white-framed prints with soft drop shadows and
-        optional bottom-chin date stamps onto the light matte gallery wall.
-        Returns `(canvas, photo_rects)`.
+        Renders up to 3 tilted physical white-framed prints with soft drop shadows
+        and localized bottom-chin date stamps onto the light matte gallery wall.
+        Returns `(canvas, photo_rects)` by default, or
+        `(canvas, photo_rects, anim_bundle)` when `return_anim_bundle=True`.
         """
         trimmed = items_with_dates[: cls.PHOTO_WALL_MAX_ITEMS]
         aspects = [img.width / float(max(1, img.height)) for img, _ in trimmed]
         chosen_variant = random.randint(0, 3) if variant is None else (int(variant) % 4)
-        slots = cls.compute_photo_wall_cards(target_w, target_h, aspects, variant=chosen_variant)
+        chosen_tilts = (
+            tilts
+            if tilts is not None
+            else cls.pick_photo_wall_tilts(len(trimmed), seed_index=chosen_variant)
+        )
+        slots = cls.compute_photo_wall_cards(
+            target_w, target_h, aspects, variant=chosen_variant, tilts=chosen_tilts
+        )
 
         is_pil = bool(PIL_AVAILABLE and Image and hasattr(trimmed[0][0], "im"))
         canvas = (
@@ -1259,85 +1624,53 @@ class PhotoManager(GooglePhotosMixin):
             if is_pil
             else trimmed[0][0].resize((target_w, target_h))
         )
+        wall_bg_copy = canvas.copy() if (return_anim_bundle and is_pil and canvas is not None) else None
         photo_rects: List[Tuple[int, int, int, int]] = []
-        draw = ImageDraw.Draw(canvas) if (is_pil and ImageDraw and canvas is not None) else None
-        resample = Image.Resampling.BILINEAR if (PIL_AVAILABLE and Image and hasattr(Image, "Resampling")) else 2
+        anim_cards: List[Dict[str, Any]] = []
 
         for idx, slot in enumerate(slots):
-            img, (date_left, date_right) = trimmed[idx]
-            cx, cy, cw, ch = slot["card"]
+            img, date_pair = trimmed[idx]
             px, py, pw, ph = slot["photo"]
             photo_rects.append((px, py, pw, ph))
 
             if is_pil and Image and ImageDraw and ImageFilter and canvas is not None:
-                min_dim = min(cw, ch)
-                dx = max(4, int(round(min_dim * 0.015)))
-                dy = max(6, int(round(min_dim * 0.024)))
-                blur_r = max(4, int(round(min_dim * 0.026)))
-                pad_s = blur_r * 2 + 4
-
-                # Fast half-resolution soft drop shadow patch onto the light gallery wall
-                patch_w = cw + 2 * pad_s
-                patch_h = ch + 2 * pad_s
-                half_w = max(8, patch_w // 2)
-                half_h = max(8, patch_h // 2)
-                half_pad = max(2, pad_s // 2)
-                sh_mask = Image.new("L", (half_w, half_h), 0)
-                sh_draw = ImageDraw.Draw(sh_mask)
-                sh_draw.rectangle(
-                    (half_pad, half_pad, max(half_pad + 1, half_w - half_pad - 1), max(half_pad + 1, half_h - half_pad - 1)),
-                    fill=92,
+                rot_sprite, dst_x, dst_y = cls._render_photo_wall_card_sprite(
+                    img, date_pair, slot, lang=lang
                 )
-                sh_mask = sh_mask.filter(ImageFilter.GaussianBlur(max(2, blur_r // 2)))
-                sh_mask = sh_mask.resize((patch_w, patch_h), resample)
-                sh_rgb = Image.new("RGB", (patch_w, patch_h), (24, 32, 44))
-                canvas.paste(sh_rgb, (cx + dx - pad_s, cy + dy - pad_s), sh_mask)
+                canvas.paste(rot_sprite, (dst_x, dst_y), rot_sprite)
+                if return_anim_bundle:
+                    fly_dx, fly_dy = slot.get("fly_offset", (0, 0))
+                    anim_cards.append(
+                        {
+                            "sprite": rot_sprite,
+                            "dst_x": int(dst_x),
+                            "dst_y": int(dst_y),
+                            "fly_dx": int(fly_dx),
+                            "fly_dy": int(fly_dy),
+                            "delay_ms": int(idx * cls.PHOTO_WALL_CARD_STAGGER_MS),
+                            "duration_ms": int(cls.PHOTO_WALL_CARD_DURATION_MS),
+                            "tilt_deg": float(slot.get("tilt_deg", 0.0)),
+                        }
+                    )
+                else:
+                    del rot_sprite
+            else:
+                fitted = cls._smart_crop_fit(img, pw, ph)
+                if hasattr(canvas, "paste"):
+                    canvas.paste(fitted, (px, py))
 
-            if draw is not None:
-                # Crisp white gallery/Polaroid paper mat with delicate edge bevel
-                draw.rectangle(
-                    (cx, cy, cx + cw - 1, cy + ch - 1),
-                    fill=(252, 253, 255),
-                    outline=(212, 218, 226),
-                    width=1,
-                )
-
-            fitted = cls._smart_crop_fit(img, pw, ph)
-            if hasattr(canvas, "paste"):
-                canvas.paste(fitted, (px, py))
-
-            if draw is not None:
-                draw.rectangle(
-                    (px, py, px + pw - 1, py + ph - 1),
-                    outline=(224, 228, 234),
-                    width=1,
-                )
-                if date_left or date_right:
-                    chin_top = py + ph
-                    chin_bot = cy + ch
-                    chin_h = max(12, chin_bot - chin_top)
-                    font_px = max(10, min(28, int(round(chin_h * 0.44))))
-                    font = cls._load_photo_wall_font(font_px)
-                    text_color = (104, 114, 126)
-                    inset_pad = max(1, int(round(font_px * 0.1)))
-
-                    def _measure(txt: str) -> Tuple[int, int, int]:
-                        if not txt:
-                            return (0, 0, 0)
-                        try:
-                            bb = draw.textbbox((0, 0), txt, font=font)
-                            return (bb[2] - bb[0], bb[3] - bb[1], bb[1])
-                        except Exception:
-                            return (len(txt) * max(6, font_px // 2), font_px, 0)
-
-                    lw, lh, ltop = _measure(date_left)
-                    rw, rh, rtop = _measure(date_right)
-                    if date_left:
-                        ly = chin_top + (chin_h - lh) // 2 - ltop
-                        draw.text((px + inset_pad, ly), date_left, fill=text_color, font=font)
-                    if date_right and (lw + rw + inset_pad * 2 + 6 <= pw):
-                        ry = chin_top + (chin_h - rh) // 2 - rtop
-                        draw.text((px + pw - rw - inset_pad, ry), date_right, fill=text_color, font=font)
+        if return_anim_bundle:
+            anim_bundle = None
+            if wall_bg_copy is not None and anim_cards:
+                anim_bundle = {
+                    "wall_bg": wall_bg_copy,
+                    "canvas_w": int(target_w),
+                    "canvas_h": int(target_h),
+                    "stagger_ms": int(cls.PHOTO_WALL_CARD_STAGGER_MS),
+                    "duration_ms": int(cls.PHOTO_WALL_CARD_DURATION_MS),
+                    "cards": anim_cards,
+                }
+            return canvas, photo_rects, anim_bundle
 
         return canvas, photo_rects
 
@@ -1346,8 +1679,9 @@ class PhotoManager(GooglePhotosMixin):
         first_item: Optional[Tuple[Any, Optional[str]]] = None,
     ) -> Tuple[Optional[Any], List[Dict[str, Any]]]:
         """
-        Composes a "Google Photo Wall" slide containing 1 to 3 staggered, white-framed
-        prints with soft drop shadows on a light matte gallery wall.
+        Composes a "Google Photo Wall" slide containing 1 to 3 tilted, white-framed
+        prints with soft drop shadows and localized dates on a light matte gallery wall,
+        stashing card sprites + fly-in vectors for staggered animation.
         """
         group: List[Tuple[Any, Optional[str]]] = []
         seen_keys: Set[str] = set()
@@ -1419,12 +1753,40 @@ class PhotoManager(GooglePhotosMixin):
         if not group:
             return None, []
 
+        lang = str(getattr(self, "language", "en") or "en")
+        self._photo_wall_tilt_seq = getattr(self, "_photo_wall_tilt_seq", 0) + 1
+        fixed_zero = tuple(i for i, (_, mp4) in enumerate(group) if mp4 is not None)
+        tilts = self.pick_photo_wall_tilts(
+            len(group),
+            seed_index=self._photo_wall_tilt_seq,
+            fixed_zero_indices=fixed_zero,
+            jitter_deg=0.6,
+        )
         items_with_dates = [
-            (img, self.format_photo_wall_date(self._lookup_item_timestamp(str(getattr(img, "_source_url", "") or ""))))
+            (
+                img,
+                self.format_photo_wall_date(
+                    self._lookup_item_timestamp(str(getattr(img, "_source_url", "") or "")),
+                    lang=lang,
+                ),
+            )
             for (img, _) in group
         ]
-        canvas, photo_rects = self._render_photo_wall_slide(items_with_dates, self.target_w, self.target_h)
-        logger.info("Rendering photo-wall layout with %d framed prints.", len(group))
+        canvas, photo_rects, anim_bundle = self._render_photo_wall_slide(
+            items_with_dates,
+            self.target_w,
+            self.target_h,
+            tilts=tilts,
+            lang=lang,
+            return_anim_bundle=True,
+        )
+        self._last_built_photo_wall_anim = anim_bundle
+        logger.info(
+            "Rendering photo-wall layout with %d framed prints (tilts=%s, lang=%s).",
+            len(group),
+            tilts,
+            lang,
+        )
         vids = self._extract_video_list_from_tiles(group, photo_rects, inset_border=False)
         del group
         gc.collect()
@@ -1691,6 +2053,7 @@ class PhotoManager(GooglePhotosMixin):
 
     def _build_next_slide(self) -> Tuple[Optional[Any], List[Dict[str, Any]]]:
         """Returns `(composed_pil_image, list_of_video_infos)`."""
+        self._last_built_photo_wall_anim = None
         while self._test_styles_queue:
             test_style = self._test_styles_queue.popleft()
             res = self._build_test_video_slide(test_style)
@@ -1853,6 +2216,61 @@ class PhotoManager(GooglePhotosMixin):
             logger.error("Surface creation error: %s", e)
             return None
 
+    def _create_pygame_rgba_surface(self, pil_img: Any) -> Optional[Any]:
+        if not PYGAME_AVAILABLE or not pil_img:
+            return None
+        try:
+            rgba = pil_img if getattr(pil_img, "mode", None) == "RGBA" else pil_img.convert("RGBA")
+            surf = pygame.image.fromstring(rgba.tobytes(), rgba.size, "RGBA")
+            if pygame.display.get_surface() and threading.current_thread() is threading.main_thread():
+                return surf.convert_alpha()
+            return surf
+        except Exception as e:
+            logger.error("RGBA surface creation error: %s", e)
+            return None
+
+    def _convert_photo_wall_anim_to_pygame(self, bundle: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if not bundle or not PYGAME_AVAILABLE:
+            return None
+        try:
+            wall_bg = self._create_pygame_surface(bundle.get("wall_bg"))
+            if wall_bg is None:
+                return None
+            pg_cards: List[Dict[str, Any]] = []
+            for card in bundle.get("cards") or []:
+                sp = self._create_pygame_rgba_surface(card.get("sprite"))
+                if sp is None:
+                    return None
+                pg_cards.append(
+                    {
+                        "sprite": sp,
+                        "dst_x": int(card.get("dst_x", 0)),
+                        "dst_y": int(card.get("dst_y", 0)),
+                        "fly_dx": int(card.get("fly_dx", 0)),
+                        "fly_dy": int(card.get("fly_dy", 0)),
+                        "delay_ms": int(card.get("delay_ms", 0)),
+                        "duration_ms": int(card.get("duration_ms", self.PHOTO_WALL_CARD_DURATION_MS)),
+                        "tilt_deg": float(card.get("tilt_deg", 0.0)),
+                    }
+                )
+            return {
+                "wall_bg": wall_bg,
+                "canvas_w": int(bundle.get("canvas_w", self.target_w)),
+                "canvas_h": int(bundle.get("canvas_h", self.target_h)),
+                "stagger_ms": int(bundle.get("stagger_ms", self.PHOTO_WALL_CARD_STAGGER_MS)),
+                "duration_ms": int(bundle.get("duration_ms", self.PHOTO_WALL_CARD_DURATION_MS)),
+                "cards": pg_cards,
+            }
+        except Exception as e:
+            logger.debug("Photo wall animation conversion skipped: %s", e)
+            return None
+
+    def consume_photo_wall_anim(self) -> Optional[Dict[str, Any]]:
+        """Returns and clears the pending staggered fly-in animation payload."""
+        anim = getattr(self, "current_photo_wall_anim", None)
+        self.current_photo_wall_anim = None
+        return anim
+
     def trigger_prefetch_next(self):
         if self._is_prefetching or self.prefetched_surface is not None:
             return
@@ -1864,12 +2282,16 @@ class PhotoManager(GooglePhotosMixin):
                 self._is_prefetching = True
                 try:
                     pil_img, vid_list = self._build_next_slide()
+                    raw_anim = self._last_built_photo_wall_anim
+                    self._last_built_photo_wall_anim = None
                     if pil_img:
                         surf = self._create_pygame_surface(pil_img)
                         del pil_img
                         if surf:
                             self.prefetched_video_list = vid_list
                             self.prefetched_surface = surf
+                            self.prefetched_photo_wall_anim = self._convert_photo_wall_anim_to_pygame(raw_anim)
+                    del raw_anim
                     gc.collect()
                 finally:
                     self._is_prefetching = False
@@ -1878,16 +2300,21 @@ class PhotoManager(GooglePhotosMixin):
 
     def get_initial_slide(self) -> Tuple[Optional[Any], List[Dict[str, Any]]]:
         pil_img, vid_list = self._build_next_slide()
+        raw_anim = self._last_built_photo_wall_anim
+        self._last_built_photo_wall_anim = None
         if pil_img:
             surf = self._create_pygame_surface(pil_img)
             del pil_img
             self.current_surface = surf
             self.current_video_list = vid_list
+            self.current_photo_wall_anim = self._convert_photo_wall_anim_to_pygame(raw_anim)
+            del raw_anim
             # Defer background multi-photo download/Pillow/GC work while a video slide plays
             # so 100% of CPU, GIL, and RAM bandwidth go to smooth video playback.
             if not (self.video_mode == "play" and vid_list):
                 self.trigger_prefetch_next()
             return self.current_surface, self.current_video_list
+        del raw_anim
         return None, []
 
     def advance_slide(self) -> Tuple[Optional[Any], List[Dict[str, Any]]]:
@@ -1900,18 +2327,26 @@ class PhotoManager(GooglePhotosMixin):
 
         new_surf = None
         new_vids: List[Dict[str, Any]] = []
+        new_anim: Optional[Dict[str, Any]] = None
         with self._prefetch_lock:
             if self.prefetched_surface is not None and not self._test_styles_queue:
                 new_surf = self.prefetched_surface
                 new_vids = self.prefetched_video_list
+                new_anim = self.prefetched_photo_wall_anim
                 self.prefetched_surface = None
                 self.prefetched_video_list = []
+                self.prefetched_photo_wall_anim = None
             else:
                 self.prefetched_surface = None
                 self.prefetched_video_list = []
+                self.prefetched_photo_wall_anim = None
                 pil_img, new_vids = self._build_next_slide()
+                raw_anim = self._last_built_photo_wall_anim
+                self._last_built_photo_wall_anim = None
                 new_surf = self._create_pygame_surface(pil_img)
                 del pil_img
+                new_anim = self._convert_photo_wall_anim_to_pygame(raw_anim)
+                del raw_anim
 
         if new_surf:
             if PYGAME_AVAILABLE and pygame.display.get_surface() and threading.current_thread() is threading.main_thread():
@@ -1919,10 +2354,18 @@ class PhotoManager(GooglePhotosMixin):
                     new_surf = new_surf.convert()
                 except Exception:
                     pass
+                if new_anim:
+                    try:
+                        new_anim["wall_bg"] = new_anim["wall_bg"].convert()
+                        for card in new_anim.get("cards") or []:
+                            card["sprite"] = card["sprite"].convert_alpha()
+                    except Exception:
+                        pass
             if self.current_surface is not None:
                 self._slide_history.append((self.current_surface, self.current_video_list))
             self.current_surface = new_surf
             self.current_video_list = new_vids
+            self.current_photo_wall_anim = new_anim
             gc.collect()
             if not (self.video_mode == "play" and new_vids):
                 self.trigger_prefetch_next()
@@ -1936,5 +2379,6 @@ class PhotoManager(GooglePhotosMixin):
             prev_surf, prev_vids = self._slide_history.pop()
             self.current_surface = prev_surf
             self.current_video_list = prev_vids
+            self.current_photo_wall_anim = None
             return self.current_surface, self.current_video_list
         return self.current_surface, self.current_video_list

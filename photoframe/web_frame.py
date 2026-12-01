@@ -2114,6 +2114,7 @@ WEB_FRAME_HTML = r"""<!DOCTYPE html>
       + "&h=" + vp.h
       + "&profile=" + encodeURIComponent(profileOverride)
       + "&dir=" + encodeURIComponent(direction)
+      + "&lang=" + encodeURIComponent(frameLang || "en")
       + "&t=" + (new Date().getTime());
 
     if (effectiveProfile !== "hd" || !imgB) {
@@ -2881,6 +2882,7 @@ class WebFrameController:
         user_agent: Optional[str] = None,
         direction: str = "next",
         style_override: Optional[str] = None,
+        lang_override: Optional[str] = None,
     ) -> Tuple[bytes, str, int, int]:
         """
         Composes a memory-safe JPEG slide for `(req_w, req_h)` tailored to the browser's
@@ -2944,6 +2946,12 @@ class WebFrameController:
             sess.history.append(out_bytes)
             return out_bytes, effective_profile, target_w, target_h
 
+        eff_lang = str(
+            lang_override
+            or getattr(self.app.args, "language", "")
+            or getattr(pm, "language", "en")
+            or "en"
+        ).strip().lower() or "en"
         canvas = self._render_slide_for_dimensions(
             pm=pm,
             first_img=first_img,
@@ -2954,6 +2962,7 @@ class WebFrameController:
             photo_fit=photo_fit,
             effective_profile=effective_profile,
             style_override=style_override,
+            lang=eff_lang,
         )
         out_bytes = self._encode_pil_to_jpeg(canvas, quality=jpeg_quality)
         sess.history.append(out_bytes)
@@ -2970,6 +2979,7 @@ class WebFrameController:
         photo_fit: str,
         effective_profile: str,
         style_override: Optional[str] = None,
+        lang: Optional[str] = None,
     ) -> Any:
         """
         Renders either a single fitted photo or an orientation-matched grid collage
@@ -3012,13 +3022,44 @@ class WebFrameController:
                     ]
                     if shown_wall:
                         pm.record_media_shown(shown_wall)
+                eff_lang = str(
+                    lang
+                    or getattr(getattr(self.app, "args", None), "language", "")
+                    or getattr(pm, "language", "en")
+                    or "en"
+                ).strip().lower() or "en"
+                self._photo_wall_tilt_seq = getattr(self, "_photo_wall_tilt_seq", 0) + 1
+                tilts = (
+                    pm.pick_photo_wall_tilts(
+                        len(wall_imgs),
+                        seed_index=self._photo_wall_tilt_seq,
+                        jitter_deg=0.6,
+                    )
+                    if hasattr(pm, "pick_photo_wall_tilts")
+                    else None
+                )
                 items_with_dates = []
                 for im in wall_imgs:
                     src_u = str(getattr(im, "_source_url", "") or "")
                     ts_val = pm._lookup_item_timestamp(src_u) if (src_u and hasattr(pm, "_lookup_item_timestamp")) else 0
-                    date_pair = pm.format_photo_wall_date(ts_val) if hasattr(pm, "format_photo_wall_date") else ("", "")
+                    if hasattr(pm, "format_photo_wall_date"):
+                        try:
+                            date_pair = pm.format_photo_wall_date(ts_val, lang=eff_lang)
+                        except TypeError:
+                            date_pair = pm.format_photo_wall_date(ts_val)
+                    else:
+                        date_pair = ("", "")
                     items_with_dates.append((im, date_pair))
-                wall_canvas, _ = pm._render_photo_wall_slide(items_with_dates, target_w, target_h)
+                try:
+                    wall_canvas, _ = pm._render_photo_wall_slide(
+                        items_with_dates,
+                        target_w,
+                        target_h,
+                        tilts=tilts,
+                        lang=eff_lang,
+                    )
+                except TypeError:
+                    wall_canvas, _ = pm._render_photo_wall_slide(items_with_dates, target_w, target_h)
                 return wall_canvas
 
         if not style_override and landscape_mode in ("collage", "random", "auto"):
@@ -3374,6 +3415,7 @@ class WebFrameController:
             q_prof = qs.get("profile", [None])[0]
             direction = (qs.get("dir", ["next"])[0] or "next").strip().lower()
             style_ov = (qs.get("style", [""])[0] or "").strip() or None
+            lang_ov = (qs.get("lang", [""])[0] or "").strip().lower() or None
             ua = handler.headers.get("User-Agent", "") if hasattr(handler, "headers") and handler.headers else ""
 
             jpeg_bytes, eff_prof, tw, th = self.compose_client_slide_jpeg(
@@ -3384,6 +3426,7 @@ class WebFrameController:
                 user_agent=ua,
                 direction=direction,
                 style_override=style_ov,
+                lang_override=lang_ov,
             )
             handler.send_response(200)
             handler.send_header("Content-Type", "image/jpeg")
