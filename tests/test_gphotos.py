@@ -496,6 +496,86 @@ class TestGooglePhotosScraperAndCache(unittest.TestCase):
         self.assertEqual(hm_reloaded["shown_unique"], 2)
         self.assertEqual(hm_reloaded["total_plays"], 3)
 
+    def test_fair_shuffle_coverage_wrap_boundary_and_video_skip_no_deadlock(self):
+        """
+        Verifies:
+        1. `_fair_shuffle_urls()` orders by least-shown count tier and guards wrap boundary.
+        2. Wrapping around in `video_mode='skip'` completes without re-entering `_sources_lock`
+           (no deadlock) and pushes video URLs behind photos.
+        """
+        pm = PhotoManager(1920, 1080, album_url="demo", shuffle=True, cache_file=self.cache_path, auto_refresh=False)
+        items = [f"https://lh3.googleusercontent.com/pw/AP1Fair{i:03d}=w1920-h1080" for i in range(24)]
+        for i in range(12):
+            pm._shown_counts[items[i].split("=")[0]] = 3
+        pm.photo_sources = pm._fair_shuffle_urls(items)
+        pm.current_index = 0
+
+        first12 = [pm._pop_next_source_url() for _ in range(12)]
+        self.assertEqual({int(u.split("AP1Fair")[1].split("=")[0]) for u in first12}, set(range(12, 24)))
+        for u in first12:
+            pm.record_media_shown([u])
+
+        second12 = [pm._pop_next_source_url() for _ in range(12)]
+        self.assertEqual({int(u.split("AP1Fair")[1].split("=")[0]) for u in second12}, set(range(0, 12)))
+        last_base_cycle1 = second12[-1].split("=")[0]
+        first_wrap = pm._pop_next_source_url()
+        self.assertNotEqual(first_wrap.split("=")[0], last_base_cycle1)
+
+        # video_mode='skip' wrap-around deadlock & deprioritization test
+        pm_skip = PhotoManager(
+            1920, 1080, album_url="demo", shuffle=True, video_mode="skip", cache_file=self.cache_path, auto_refresh=False
+        )
+        photos = [f"https://lh3.googleusercontent.com/pw/AP1SkipP{i}=w1920-h1080" for i in range(6)]
+        videos = [f"https://lh3.googleusercontent.com/pw/AP1SkipV{i}=w1920-h1080" for i in range(4)]
+        pm_skip.video_bases = {v.split("=")[0] for v in videos}
+        pm_skip.photo_sources = photos + videos
+        pm_skip.current_index = len(pm_skip.photo_sources)
+
+        import threading
+        holder = {}
+        errs = []
+
+        def run_wrap():
+            try:
+                holder["pulled"] = [pm_skip._pop_next_source_url() for _ in range(10)]
+            except Exception as exc:
+                errs.append(exc)
+
+        t = threading.Thread(target=run_wrap, daemon=True)
+        t.start()
+        t.join(timeout=2.0)
+        self.assertFalse(t.is_alive(), "Deadlock detected during video_mode='skip' wrap-around!")
+        self.assertEqual(errs, [])
+        pulled = holder["pulled"]
+        self.assertTrue(all(not pm_skip.is_video_source(u) for u in pulled[:6]))
+        self.assertTrue(all(pm_skip.is_video_source(u) for u in pulled[6:]))
+
+    def test_background_sync_paginates_past_100_pages(self):
+        """Ensures full Google Photos album pagination proceeds beyond the old 100-page limit (up to 500)."""
+        self.pm.shuffle = False
+        self.pm.photo_sources = ["https://lh3.googleusercontent.com/pw/AP1P0=w1920-h1080"]
+        page_counter = {"n": 0}
+
+        def fake_fetch_rpc(akey, tok, auth_key, wiz_data):
+            page_counter["n"] += 1
+            n = page_counter["n"]
+            next_tok = f"tok_{n + 1}" if n < 120 else None
+            return next_tok, [(f"https://lh3.googleusercontent.com/pw/AP1Pag_{n}", False, 0)]
+
+        with mock.patch.object(self.pm, "_fetch_rpc_page", side_effect=fake_fetch_rpc), \
+             mock.patch("time.sleep"):
+            self.pm._sync_album_in_background(
+                "https://photos.app.goo.gl/TestAlbum999",
+                initial_token="tok_1",
+                album_key="AKEY",
+                auth_key="AUTH",
+                wiz_data={},
+                initial_photos=list(self.pm.photo_sources),
+            )
+
+        self.assertEqual(page_counter["n"], 120)
+        self.assertEqual(len(self.pm.photo_sources), 121)
+
 
 if __name__ == "__main__":
     unittest.main()

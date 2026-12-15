@@ -628,6 +628,37 @@ class TestPhotoWallLayout(unittest.TestCase):
         self.assertTrue(100 <= counts3.count(2) <= 185, f"unexpected count(2)={counts3.count(2)}")
         self.assertTrue(135 <= counts3.count(3) <= 225, f"unexpected count(3)={counts3.count(3)}")
 
+    def test_oriented_queue_overflow_retains_evicted_urls_without_dropping_photos(self):
+        """
+        Verifies that when `_portrait_queue` / `_landscape_queue` reaches `maxlen`, evicted
+        items' source URLs are saved in `_overflow_*_urls` and drained instead of lost.
+        """
+        from photoframe.hardware import HARDWARE_PROFILES
+
+        low_profile = dict(HARDWARE_PROFILES["standard"], portrait_queue_max=2, landscape_queue_max=2)
+        pm = PhotoManager(1920, 1080, album_url="demo", hw_profile=low_profile, landscape_mode="bento", auto_refresh=False)
+        portrait_urls = [f"https://example.com/p{i}.jpg" for i in range(6)]
+        landscape_urls = [f"https://example.com/l{i}.jpg" for i in range(4)]
+        pm.photo_sources = portrait_urls + landscape_urls
+        pm.current_index = 0
+
+        def fake_dl(u):
+            im = FakeImage(800, 1200) if "/p" in u else FakeImage(1200, 800)
+            im._source_url = u
+            return (im, None)
+
+        pm._download_media_item = fake_dl
+        l_items, p_items = pm._collect_oriented_items(need_l=4, need_p=0, max_attempts=20)
+        self.assertEqual(len(l_items), 4)
+        self.assertEqual(len(pm._portrait_queue), 2)
+        self.assertEqual(len(pm._overflow_portrait_urls), 4)
+
+        l2, p2 = pm._collect_oriented_items(need_l=0, need_p=6, max_attempts=0)
+        self.assertEqual(len(p2), 6)
+        self.assertEqual(len(pm._overflow_portrait_urls), 0)
+        recovered_urls = {getattr(it[0], "_source_url", "") for it in p2}
+        self.assertEqual(recovered_urls, set(portrait_urls))
+
 
 if __name__ == "__main__":
     unittest.main()

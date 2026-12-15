@@ -2478,11 +2478,13 @@ WEB_FRAME_HTML = r"""<!DOCTYPE html>
 class _ClientSession:
     """Tracks an individual browser viewer's slide cursor and recent JPEG slide history."""
 
-    def __init__(self, client_id: str):
+    def __init__(self, client_id: str, initial_cursor: Optional[int] = None):
         self.client_id = client_id
         self.last_seen = time.time()
-        self.cursor = random.randint(0, 100000)
+        self.cursor = initial_cursor if initial_cursor is not None else random.randint(0, 100000)
         self.history: Deque[bytes] = collections.deque(maxlen=4)
+        self.spare_landscape_urls: Deque[str] = collections.deque(maxlen=200)
+        self.spare_portrait_urls: Deque[str] = collections.deque(maxlen=200)
         self.effective_profile = "hd"
         self.viewport = (1024, 768)
 
@@ -2725,7 +2727,39 @@ class WebFrameController:
             if sess is None:
                 while len(self._sessions) >= self.max_sessions:
                     self._sessions.popitem(last=False)
-                sess = _ClientSession(cid)
+                pm = getattr(self.app, "photo_manager", None)
+                init_cursor = None
+                if pm is not None:
+                    sources = self._get_source_snapshot()
+                    if sources:
+                        is_recent = False
+                        try:
+                            is_recent = bool(hasattr(pm, "is_recent_mode_active") and pm.is_recent_mode_active())
+                        except Exception:
+                            is_recent = False
+                        if is_recent or not getattr(pm, "shuffle", True):
+                            init_cursor = 0
+                        else:
+                            lock = getattr(pm, "_sources_lock", None)
+                            if lock is not None:
+                                with lock:
+                                    counts = dict(getattr(pm, "_shown_counts", {}) or {})
+                            else:
+                                counts = dict(getattr(pm, "_shown_counts", {}) or {})
+                            key_fn = getattr(pm, "_normalize_media_key", None)
+                            if counts and callable(key_fn):
+                                first_cnt = counts.get(key_fn(sources[0]), 0)
+                                tier_end = 0
+                                for src_u in sources:
+                                    if counts.get(key_fn(src_u), 0) <= first_cnt:
+                                        tier_end += 1
+                                    else:
+                                        break
+                                span = tier_end if tier_end > 0 else len(sources)
+                            else:
+                                span = len(sources)
+                            init_cursor = random.randrange(span)
+                sess = _ClientSession(cid, initial_cursor=init_cursor)
                 self._sessions[cid] = sess
             else:
                 self._sessions.move_to_end(cid)
@@ -2783,9 +2817,13 @@ class WebFrameController:
                 for sess in self._sessions.values():
                     sess.cursor = 0
                     sess.history.clear()
+                    sess.spare_landscape_urls.clear()
+                    sess.spare_portrait_urls.clear()
             else:
                 for sess in self._sessions.values():
                     sess.history.clear()
+                    sess.spare_landscape_urls.clear()
+                    sess.spare_portrait_urls.clear()
         if self.enabled and not self.is_effective_night_mode() and not self.is_paused:
             self.remote_cmd_seq += 1
             self.remote_cmd_action = "next"
@@ -2963,6 +3001,8 @@ class WebFrameController:
             effective_profile=effective_profile,
             style_override=style_override,
             lang=eff_lang,
+            session=sess,
+            max_raw_edge=max_raw_edge,
         )
         out_bytes = self._encode_pil_to_jpeg(canvas, quality=jpeg_quality)
         sess.history.append(out_bytes)
@@ -2980,6 +3020,8 @@ class WebFrameController:
         effective_profile: str,
         style_override: Optional[str] = None,
         lang: Optional[str] = None,
+        session: Optional[_ClientSession] = None,
+        max_raw_edge: int = 1280,
     ) -> Any:
         """
         Renders either a single fitted photo or an orientation-matched grid collage
@@ -3108,6 +3150,33 @@ class WebFrameController:
         if not l_imgs and not p_imgs:
             spare_imgs.append(first_img)
 
+        def _drain_session_spare(spare_deque: Optional[Deque[str]], target_list: List[Any], need_count: int) -> None:
+            if not spare_deque:
+                return
+            while len(target_list) < need_count and spare_deque:
+                s_url = spare_deque.popleft()
+                sim = self._load_pil_image(s_url, max_edge=max_raw_edge)
+                if sim is None:
+                    continue
+                try:
+                    setattr(sim, "_source_url", s_url)
+                except Exception:
+                    pass
+                if sim.width >= sim.height:
+                    if len(l_imgs) < need_l:
+                        l_imgs.append(sim)
+                    else:
+                        spare_imgs.append(sim)
+                else:
+                    if len(p_imgs) < need_p:
+                        p_imgs.append(sim)
+                    else:
+                        spare_imgs.append(sim)
+
+        if session is not None:
+            _drain_session_spare(session.spare_landscape_urls, l_imgs, need_l)
+            _drain_session_spare(session.spare_portrait_urls, p_imgs, need_p)
+
         max_tries = min(14, max(4, len(cells) * 3))
         tries = 0
         while (len(l_imgs) < need_l or len(p_imgs) < need_p) and tries < max_tries:
@@ -3126,13 +3195,22 @@ class WebFrameController:
                 else:
                     spare_imgs.append(cand)
 
+        used_fallback_spares: List[Any] = []
         if len(l_imgs) < need_l or len(p_imgs) < need_p:
             all_pool = l_imgs + p_imgs + spare_imgs
             if len(all_pool) >= 2:
                 two_style = "horiz-2p" if (is_horiz and len(p_imgs) >= 2) else "stack-2"
                 cells = self._compute_cells_for_size(pm, two_style, target_w, target_h)
                 chosen_tiles = all_pool[: len(cells)]
+                used_fallback_spares = chosen_tiles
             else:
+                if session is not None:
+                    for sp in spare_imgs:
+                        s_u = str(getattr(sp, "_source_url", "") or "")
+                        if s_u and s_u != str(getattr(first_img, "_source_url", "") or ""):
+                            dq = session.spare_landscape_urls if sp.width >= sp.height else session.spare_portrait_urls
+                            if s_u not in dq:
+                                dq.append(s_u)
                 if hasattr(pm, "record_media_shown") and getattr(first_img, "_source_url", None):
                     pm.record_media_shown([str(getattr(first_img, "_source_url"))])
                 return self._compose_single_for_size(pm, first_img, target_w, target_h, photo_fit)
@@ -3147,6 +3225,17 @@ class WebFrameController:
                 else:
                     chosen_tiles.append(p_imgs[pi])
                     pi += 1
+
+        if session is not None:
+            chosen_set = {id(x) for x in chosen_tiles} | {id(x) for x in used_fallback_spares}
+            for sp in l_imgs + p_imgs + spare_imgs:
+                if id(sp) in chosen_set:
+                    continue
+                s_u = str(getattr(sp, "_source_url", "") or "")
+                if s_u:
+                    dq = session.spare_landscape_urls if sp.width >= sp.height else session.spare_portrait_urls
+                    if s_u not in dq:
+                        dq.append(s_u)
 
         if hasattr(pm, "record_media_shown"):
             wf_shown = [

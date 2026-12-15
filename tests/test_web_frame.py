@@ -872,6 +872,30 @@ class TestWebFrameUnit(unittest.TestCase):
         from photoframe.web_frame import WEB_FRAME_HTML
         self.assertIn('&lang=" + encodeURIComponent(frameLang || "en")', WEB_FRAME_HTML)
 
+    def test_web_frame_retains_spare_orientation_urls_across_slides(self):
+        with mock.patch.object(web_frame_mod, "PIL_AVAILABLE", True), \
+             mock.patch.object(web_frame_mod, "Image", FakeTestImage), \
+             mock.patch.object(web_frame_mod, "ImageDraw", FakeTestImageDraw):
+            wf = self.app.web_frame
+            p_urls = [os.path.join(self.tmp_dir.name, f"port_sp_{i}.jpg") for i in range(4)]
+            l_urls = [os.path.join(self.tmp_dir.name, f"land_sp_{i}.jpg") for i in range(4)]
+            self.app.photo_manager.photo_sources = p_urls + l_urls
+            self.app.photo_manager.shuffle = False
+            self.app.args.landscape_mode = "bento"
+
+            def fake_dl(src):
+                if "port_" in src or "port" in src:
+                    return FakeTestImage(900, 1400)
+                return FakeTestImage(1600, 1000)
+
+            self.app.photo_manager._download_raw_pil = fake_dl
+            wf._raw_pil_cache.clear()
+            wf._touch_session("spare_test")
+            sess = wf._sessions["spare_test"]
+            sess.cursor = 0
+            wf.compose_client_slide_jpeg(client_id="spare_test", req_w=1920, req_h=1080, style_override="bento-4")
+            self.assertGreaterEqual(len(sess.spare_portrait_urls), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

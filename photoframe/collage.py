@@ -177,6 +177,10 @@ class PhotoManager(GooglePhotosMixin):
         h_max = int(self.hw_profile.get("slide_history_max", 3))
         self._portrait_queue: Deque[Tuple[Any, Optional[str]]] = collections.deque(maxlen=p_max)
         self._landscape_queue: Deque[Tuple[Any, Optional[str]]] = collections.deque(maxlen=l_max)
+        self._overflow_portrait_urls: Deque[str] = collections.deque()
+        self._overflow_landscape_urls: Deque[str] = collections.deque()
+        self._recent_popped_window: Deque[str] = collections.deque(maxlen=12)
+        self._last_popped_keys: Set[str] = set()
         self._video_url_queue: Deque[str] = collections.deque(maxlen=4)
         self._slide_history: Deque[Tuple[Any, List[Dict[str, Any]]]] = collections.deque(maxlen=h_max)
 
@@ -201,6 +205,32 @@ class PhotoManager(GooglePhotosMixin):
     @staticmethod
     def _is_landscape(img: Any) -> bool:
         return img.width >= img.height
+
+    def _enqueue_oriented_item(
+        self,
+        queue: Deque[Tuple[Any, Optional[str]]],
+        overflow_urls: Deque[str],
+        item: Tuple[Any, Optional[str]],
+        front: bool = False,
+    ) -> None:
+        """
+        Enqueues an already-decoded oriented item into `queue` while preserving any evicted
+        item's source URL in `overflow_urls` (zero bitmap RAM overhead, zero silent drops).
+        """
+        if queue.maxlen is not None and len(queue) >= queue.maxlen:
+            if queue.maxlen <= 0:
+                src = str(getattr(item[0], "_source_url", "") or "")
+                if src and src not in overflow_urls:
+                    overflow_urls.append(src)
+                return
+            evicted = queue.pop() if front else queue.popleft()
+            src = str(getattr(evicted[0], "_source_url", "") or "")
+            if src and src not in overflow_urls:
+                overflow_urls.append(src)
+        if front:
+            queue.appendleft(item)
+        else:
+            queue.append(item)
 
     def _download_media_item(self, url: str) -> Optional[Tuple[Any, Optional[str]]]:
         """
@@ -254,12 +284,16 @@ class PhotoManager(GooglePhotosMixin):
                 if need_l > 0:
                     l_items.append(first_item)
                 else:
-                    self._landscape_queue.appendleft(first_item)
+                    self._enqueue_oriented_item(
+                        self._landscape_queue, self._overflow_landscape_urls, first_item, front=True
+                    )
             else:
                 if need_p > 0:
                     p_items.append(first_item)
                 else:
-                    self._portrait_queue.appendleft(first_item)
+                    self._enqueue_oriented_item(
+                        self._portrait_queue, self._overflow_portrait_urls, first_item, front=True
+                    )
 
         if len(l_items) < need_l and self._landscape_queue:
             skipped_l: List[Tuple[Any, Optional[str]]] = []
@@ -272,7 +306,9 @@ class PhotoManager(GooglePhotosMixin):
                     vid_count += 1
                 l_items.append(it)
             for it in reversed(skipped_l):
-                self._landscape_queue.appendleft(it)
+                self._enqueue_oriented_item(
+                    self._landscape_queue, self._overflow_landscape_urls, it, front=True
+                )
 
         if len(p_items) < need_p and self._portrait_queue:
             skipped_p: List[Tuple[Any, Optional[str]]] = []
@@ -285,7 +321,50 @@ class PhotoManager(GooglePhotosMixin):
                     vid_count += 1
                 p_items.append(it)
             for it in reversed(skipped_p):
-                self._portrait_queue.appendleft(it)
+                self._enqueue_oriented_item(
+                    self._portrait_queue, self._overflow_portrait_urls, it, front=True
+                )
+
+        def _drain_overflow(overflow_urls: Deque[str], need_count: int, target_list: List[Tuple[Any, Optional[str]]]) -> None:
+            nonlocal vid_count
+            deferred: List[str] = []
+            while len(target_list) < need_count and overflow_urls:
+                u = overflow_urls.popleft()
+                if self.is_video_source(u) and self.video_mode == "skip":
+                    continue
+                if self.is_video_source(u) and self.video_mode == "play" and vid_count >= max_videos_per_collage:
+                    deferred.append(u)
+                    continue
+                ov_item = self._download_media_item(u)
+                if not ov_item:
+                    continue
+                ov_img, ov_mp4 = ov_item
+                if self._is_landscape(ov_img):
+                    if len(l_items) < need_l:
+                        if ov_mp4 is not None:
+                            vid_count += 1
+                        l_items.append(ov_item)
+                    else:
+                        self._enqueue_oriented_item(
+                            self._landscape_queue, self._overflow_landscape_urls, ov_item, front=False
+                        )
+                else:
+                    if len(p_items) < need_p:
+                        if ov_mp4 is not None:
+                            vid_count += 1
+                        p_items.append(ov_item)
+                    else:
+                        self._enqueue_oriented_item(
+                            self._portrait_queue, self._overflow_portrait_urls, ov_item, front=False
+                        )
+            for u in reversed(deferred):
+                overflow_urls.appendleft(u)
+
+        if len(l_items) < need_l and getattr(self, "_overflow_landscape_urls", None):
+            _drain_overflow(self._overflow_landscape_urls, need_l, l_items)
+
+        if len(p_items) < need_p and getattr(self, "_overflow_portrait_urls", None):
+            _drain_overflow(self._overflow_portrait_urls, need_p, p_items)
 
         attempts = 0
         while (len(l_items) < need_l or len(p_items) < need_p) and attempts < max_attempts:
@@ -308,14 +387,18 @@ class PhotoManager(GooglePhotosMixin):
                         vid_count += 1
                     l_items.append(item)
                 else:
-                    self._landscape_queue.append(item)
+                    self._enqueue_oriented_item(
+                        self._landscape_queue, self._overflow_landscape_urls, item, front=False
+                    )
             else:
                 if len(p_items) < need_p:
                     if mp4_path is not None:
                         vid_count += 1
                     p_items.append(item)
                 else:
-                    self._portrait_queue.append(item)
+                    self._enqueue_oriented_item(
+                        self._portrait_queue, self._overflow_portrait_urls, item, front=False
+                    )
 
         return l_items, p_items
 
@@ -886,9 +969,13 @@ class PhotoManager(GooglePhotosMixin):
                     return None, []
                 single_item = all_collected[0]
                 for it in reversed(l_items[1:] if l_items and single_item == l_items[0] else l_items):
-                    self._landscape_queue.appendleft(it)
+                    self._enqueue_oriented_item(
+                        self._landscape_queue, self._overflow_landscape_urls, it, front=True
+                    )
                 for it in reversed(p_items[1:] if p_items and single_item == p_items[0] else p_items):
-                    self._portrait_queue.appendleft(it)
+                    self._enqueue_oriented_item(
+                        self._portrait_queue, self._overflow_portrait_urls, it, front=True
+                    )
                 s_img, s_mp4 = single_item
                 out, rects = self._compose_single_photo(s_img)
                 vids = self._extract_video_list_from_tiles([single_item], rects, inset_border=False)
@@ -896,9 +983,13 @@ class PhotoManager(GooglePhotosMixin):
 
             style, cells, need_l, need_p = chosen_fallback
             while len(l_items) > need_l:
-                self._landscape_queue.appendleft(l_items.pop())
+                self._enqueue_oriented_item(
+                    self._landscape_queue, self._overflow_landscape_urls, l_items.pop(), front=True
+                )
             while len(p_items) > need_p:
-                self._portrait_queue.appendleft(p_items.pop())
+                self._enqueue_oriented_item(
+                    self._portrait_queue, self._overflow_portrait_urls, p_items.pop(), front=True
+                )
 
         if len(l_items) > 1:
             random.shuffle(l_items)
@@ -2133,9 +2224,29 @@ class PhotoManager(GooglePhotosMixin):
                 else:
                     skipped_land.append(cand)
         for it in reversed(skipped_port):
-            self._portrait_queue.appendleft(it)
+            self._enqueue_oriented_item(
+                self._portrait_queue, self._overflow_portrait_urls, it, front=True
+            )
         for it in reversed(skipped_land):
-            self._landscape_queue.appendleft(it)
+            self._enqueue_oriented_item(
+                self._landscape_queue, self._overflow_landscape_urls, it, front=True
+            )
+
+        while len(group) < target_count and (
+            getattr(self, "_overflow_portrait_urls", None) or getattr(self, "_overflow_landscape_urls", None)
+        ):
+            ov_q = self._overflow_portrait_urls if (alt_port and self._overflow_portrait_urls) else (
+                self._overflow_landscape_urls if self._overflow_landscape_urls else self._overflow_portrait_urls
+            )
+            alt_port = not alt_port
+            if not ov_q:
+                break
+            ov_url = ov_q.popleft()
+            if self.is_video_source(ov_url) and self.video_mode == "skip":
+                continue
+            ov_item = self._download_media_item(ov_url)
+            if ov_item:
+                _try_add(ov_item)
 
         max_attempts = 12
         attempts = 0
@@ -2527,7 +2638,11 @@ class PhotoManager(GooglePhotosMixin):
                 first_item = self._portrait_queue.popleft()
             elif self._landscape_queue:
                 first_item = self._landscape_queue.popleft()
-            else:
+            elif getattr(self, "_overflow_portrait_urls", None):
+                first_item = self._download_media_item(self._overflow_portrait_urls.popleft())
+            elif getattr(self, "_overflow_landscape_urls", None):
+                first_item = self._download_media_item(self._overflow_landscape_urls.popleft())
+            if not first_item:
                 return None, []
 
         first_img, first_mp4 = first_item

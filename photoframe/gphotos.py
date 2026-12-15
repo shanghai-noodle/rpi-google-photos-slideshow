@@ -186,6 +186,15 @@ class GooglePhotosMixin:
         base, is_vid, _ = cls._extract_item_metadata(it)
         return base, is_vid
 
+    def _is_video_unlocked(self, source: str) -> bool:
+        if not source:
+            return False
+        low = source.lower()
+        if any(low.endswith(ext) for ext in self.VIDEO_EXTENSIONS):
+            return True
+        base = source.split("=")[0]
+        return base in self.video_bases
+
     def is_video_source(self, source: str) -> bool:
         if not source:
             return False
@@ -593,6 +602,49 @@ class GooglePhotosMixin:
             self._recent_sources = recent_formatted
             return list(recent_formatted)
 
+    def _fair_shuffle_urls(
+        self,
+        urls: List[str],
+        avoid_front_keys: Optional[Set[str]] = None,
+    ) -> List[str]:
+        """
+        Shuffles `urls` fairly by shown-count tier (least-shown items first, random order
+        within each tier) so every item in the library gets covered before repeats occur, and
+        guards the deck boundary so wrap-around does not immediately repeat recent items.
+        """
+        if len(urls) <= 1:
+            return list(urls)
+
+        def _key_for(u: str) -> str:
+            return u.split("=")[0] if u.startswith("http") else u
+
+        skip_videos = getattr(self, "video_mode", "play") == "skip"
+        counts = dict(getattr(self, "_shown_counts", {}) or {})
+        tiers: Dict[Tuple[int, int], List[str]] = {}
+        for u in urls:
+            k = _key_for(u)
+            cnt = int(counts.get(k, 0) or 0)
+            deprioritize = 1 if (skip_videos and self._is_video_unlocked(u)) else 0
+            tiers.setdefault((deprioritize, cnt), []).append(u)
+
+        result: List[str] = []
+        for tier_key in sorted(tiers.keys()):
+            bucket = tiers[tier_key]
+            if len(bucket) > 1:
+                random.shuffle(bucket)
+            result.extend(bucket)
+
+        if avoid_front_keys and len(result) > 1:
+            guard_span = min(len(result) - 1, max(1, len(avoid_front_keys)))
+            for i in range(guard_span):
+                if _key_for(result[i]) not in avoid_front_keys:
+                    continue
+                for j in range(guard_span, len(result)):
+                    if _key_for(result[j]) not in avoid_front_keys:
+                        result[i], result[j] = result[j], result[i]
+                        break
+        return result
+
     def _notify_connected_albums(self, album_urls: Optional[List[str]] = None) -> None:
         cb = getattr(self, "on_album_connected", None)
         if not callable(cb):
@@ -620,7 +672,7 @@ class GooglePhotosMixin:
         cached, updated_at, has_video_metadata = self._load_cached_photos()
         if cached:
             if self.shuffle and len(cached) > 1:
-                random.shuffle(cached)
+                cached = self._fair_shuffle_urls(cached)
             with self._sources_lock:
                 self.photo_sources = list(cached)
                 self.current_index = 0
@@ -682,9 +734,11 @@ class GooglePhotosMixin:
         if not combined_urls and not pending_jobs:
             return []
 
-        shuffled_page1 = list(combined_urls)
-        if self.shuffle and len(shuffled_page1) > 1:
-            random.shuffle(shuffled_page1)
+        shuffled_page1 = (
+            self._fair_shuffle_urls(combined_urls)
+            if (self.shuffle and len(combined_urls) > 1)
+            else list(combined_urls)
+        )
 
         with self._sources_lock:
             self.video_bases = set(combined_videos)
@@ -854,7 +908,7 @@ class GooglePhotosMixin:
                 except Exception as e:
                     logger.error("Failed to fetch album root during background sync (%s): %s", album_u, e)
 
-        max_pages = 100
+        max_pages = 500
         active_jobs = collections.deque(jobs)
         while active_jobs:
             if expected_gen is not None and self._album_generation != expected_gen:
@@ -977,7 +1031,7 @@ class GooglePhotosMixin:
             if not sources:
                 sources = list(self.CURATED_DEMO_URLS)
             if self.shuffle and len(sources) > 1:
-                random.shuffle(sources)
+                sources = self._fair_shuffle_urls(sources)
             with self._sources_lock:
                 self.photo_sources = sources
                 self.current_index = 0
@@ -1031,6 +1085,9 @@ class GooglePhotosMixin:
             self._recent_refreshing = False
             self._recent_expiry_notify_pending = False
             self._recent_activation_seq += 1
+            self._last_popped_keys = set()
+            if hasattr(self, "_recent_popped_window"):
+                self._recent_popped_window.clear()
 
         self.flush_slide_queues()
         self._slide_history.clear()
@@ -1054,6 +1111,10 @@ class GooglePhotosMixin:
             self._portrait_queue.clear()
         if hasattr(self, "_landscape_queue"):
             self._landscape_queue.clear()
+        if hasattr(self, "_overflow_portrait_urls"):
+            self._overflow_portrait_urls.clear()
+        if hasattr(self, "_overflow_landscape_urls"):
+            self._overflow_landscape_urls.clear()
         if hasattr(self, "_video_url_queue"):
             self._video_url_queue.clear()
         with self._prefetch_lock:
@@ -1299,8 +1360,22 @@ class GooglePhotosMixin:
                 return url
             if not self.photo_sources:
                 return None
+            if self.current_index >= len(self.photo_sources):
+                if self.shuffle and len(self.photo_sources) > 1:
+                    avoid = set(getattr(self, "_last_popped_keys", None) or ())
+                    self.photo_sources = self._fair_shuffle_urls(
+                        self.photo_sources,
+                        avoid_front_keys=avoid,
+                    )
+                self.current_index = 0
             url = self.photo_sources[self.current_index]
-            self.current_index = (self.current_index + 1) % len(self.photo_sources)
+            key = url.split("=")[0] if url.startswith("http") else url
+            if not hasattr(self, "_recent_popped_window"):
+                self._recent_popped_window = collections.deque(maxlen=12)
+            if key:
+                self._recent_popped_window.append(key)
+                self._last_popped_keys = set(self._recent_popped_window)
+            self.current_index += 1
             return url
 
     def _get_fallback_test_photo_path(self, failed_source: str = "") -> Optional[str]:
