@@ -171,6 +171,8 @@ class PhotoManager(GooglePhotosMixin):
         self._is_syncing_album = False
         self._album_generation = 0
         self._last_resync_time = time.time()
+        self._consecutive_403s = 0
+        self._last_403_resync_ts = 0.0
 
         p_max = int(self.hw_profile.get("portrait_queue_max", 8))
         l_max = int(self.hw_profile.get("landscape_queue_max", 8))

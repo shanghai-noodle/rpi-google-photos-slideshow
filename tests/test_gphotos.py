@@ -576,6 +576,111 @@ class TestGooglePhotosScraperAndCache(unittest.TestCase):
         self.assertEqual(page_counter["n"], 120)
         self.assertEqual(len(self.pm.photo_sources), 121)
 
+    def test_real_album_403_does_not_return_demo_photo_evicts_dead_url_and_resyncs(self):
+        """HTTP 403 on a real Google Photos album must never return synthetic demo media, must evict dead URL, and must trigger resync after 5 hits."""
+        import urllib.error
+        pm = PhotoManager(
+            1920,
+            1080,
+            album_url="https://photos.app.goo.gl/RealAlbum123",
+            cache_file=self.cache_path,
+            auto_refresh=False,
+        )
+        dead_urls = [f"https://lh3.googleusercontent.com/pw/AP1Dead{i}=w1920-h1080" for i in range(6)]
+        live_url = "https://lh3.googleusercontent.com/pw/AP1Live0=w1920-h1080"
+        pm.photo_sources = [dead_urls[0], live_url] + dead_urls[1:]
+        pm.current_index = 2  # past dead_urls[0] and live_url
+
+        sync_calls = []
+
+        def fake_urlopen(req, context=None, timeout=None):
+            raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", hdrs=None, fp=None)
+
+        with mock.patch("photoframe.gphotos.urllib.request.urlopen", side_effect=fake_urlopen), \
+             mock.patch.object(pm, "_start_background_sync", side_effect=lambda *a, **kw: sync_calls.append(a)):
+            for u in dead_urls[:5]:
+                res = pm._download_raw_pil(u)
+                self.assertIsNone(res)
+
+        # dead_urls[0..4] evicted, only live_url + dead_urls[5] remain, current_index shifted cleanly
+        self.assertNotIn(dead_urls[0], pm.photo_sources)
+        self.assertIn(live_url, pm.photo_sources)
+        self.assertEqual(pm.current_index, 1)
+        self.assertEqual(len(sync_calls), 1)
+
+    def test_full_refresh_reconciliation_prunes_stale_urls_unless_rpc_error(self):
+        """Full refresh removes URLs absent from live album while preserving order/shown_counts, but never prunes after an RPC error."""
+        pm = PhotoManager(
+            1920,
+            1080,
+            album_url="https://photos.app.goo.gl/RealAlbumXYZ",
+            shuffle=True,
+            cache_file=self.cache_path,
+            auto_refresh=False,
+        )
+        pm.photo_sources = [
+            "https://lh3.googleusercontent.com/pw/AP1KeepA=w1920-h1080",
+            "https://lh3.googleusercontent.com/pw/AP1Stale1=w1920-h1080",
+            "https://lh3.googleusercontent.com/pw/AP1KeepB=w1920-h1080",
+        ]
+        pm.current_index = 2
+        pm._shown_counts["https://lh3.googleusercontent.com/pw/AP1KeepA"] = 5
+
+        class FakeResp:
+            def __init__(self, url, body):
+                self._u = url
+                self._b = body.encode("utf-8")
+
+            def geturl(self):
+                return self._u
+
+            def read(self):
+                return self._b
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_parse(html, final_url, source_album_url=None):
+            return (
+                ["https://lh3.googleusercontent.com/pw/AP1KeepA"],
+                set(),
+                "tok_2",
+                "AKEY",
+                "AUTH",
+                {},
+                {},
+            )
+
+        with mock.patch("photoframe.gphotos.urllib.request.urlopen", return_value=FakeResp("https://photos.app.goo.gl/RealAlbumXYZ", "<html/>")), \
+             mock.patch.object(pm, "_parse_initial_page_with_timestamps", side_effect=fake_parse), \
+             mock.patch("time.sleep"):
+            # Case 1: RPC error -> must NOT prune AP1Stale1
+            with mock.patch.object(pm, "_fetch_rpc_page", side_effect=RuntimeError("network blip")):
+                pm._sync_album_in_background("https://photos.app.goo.gl/RealAlbumXYZ")
+            self.assertIn("https://lh3.googleusercontent.com/pw/AP1Stale1=w1920-h1080", pm.photo_sources)
+
+            # Case 2: Clean RPC completion -> AP1Stale1 pruned, KeepA & KeepB order preserved, NewItem inserted, current_index shifted 2 -> 1
+            def ok_rpc(akey, tok, auth_key, wiz_data):
+                return None, [
+                    ("https://lh3.googleusercontent.com/pw/AP1KeepB", False, 0),
+                    ("https://lh3.googleusercontent.com/pw/AP1NewItem", False, 0),
+                ]
+
+            with mock.patch.object(pm, "_fetch_rpc_page", side_effect=ok_rpc):
+                pm._sync_album_in_background("https://photos.app.goo.gl/RealAlbumXYZ")
+
+        bases = [u.split("=")[0] for u in pm.photo_sources]
+        self.assertNotIn("https://lh3.googleusercontent.com/pw/AP1Stale1", bases)
+        self.assertIn("https://lh3.googleusercontent.com/pw/AP1KeepA", bases)
+        self.assertIn("https://lh3.googleusercontent.com/pw/AP1KeepB", bases)
+        self.assertIn("https://lh3.googleusercontent.com/pw/AP1NewItem", bases)
+        self.assertLess(bases.index("https://lh3.googleusercontent.com/pw/AP1KeepA"), bases.index("https://lh3.googleusercontent.com/pw/AP1KeepB"))
+        self.assertEqual(pm._shown_counts["https://lh3.googleusercontent.com/pw/AP1KeepA"], 5)
+        self.assertEqual(pm.current_index, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

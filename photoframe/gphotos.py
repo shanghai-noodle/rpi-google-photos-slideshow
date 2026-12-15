@@ -20,6 +20,7 @@ import re
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
@@ -836,6 +837,11 @@ class GooglePhotosMixin:
                 discovered_urls = list(self.photo_sources)
         seen_bases = set(u.split("=")[0] for u in discovered_urls) | existing_bases
 
+        is_full_refresh = (pending_jobs is None and not initial_token)
+        fresh_urls_by_base: Dict[str, str] = {}
+        roots_succeeded = 0
+        rpc_error = False
+
         jobs: List[Dict[str, Any]] = []
         if pending_jobs is not None:
             for j in pending_jobs:
@@ -870,12 +876,15 @@ class GooglePhotosMixin:
                     p1, v1, tok, akey, aauth, awiz, ts1 = self._parse_initial_page_with_timestamps(
                         html, final_url, source_album_url=album_u
                     )
+                    roots_succeeded += 1
                     batch_p1 = []
                     for u in p1:
                         cb = u.split("=")[0]
+                        full_u = f"{cb}{cdn_params}"
+                        fresh_urls_by_base.setdefault(cb, full_u)
                         if cb not in seen_bases:
                             seen_bases.add(cb)
-                            batch_p1.append(f"{cb}{cdn_params}")
+                            batch_p1.append(full_u)
                     if v1:
                         discovered_videos.update(v1)
                         with self._sources_lock:
@@ -935,6 +944,7 @@ class GooglePhotosMixin:
                         batch_videos.add(base)
                     if taken_ts > discovered_ts.get(base, 0):
                         discovered_ts[base] = taken_ts
+                    fresh_urls_by_base.setdefault(base, f"{base}{cdn_params}")
                     if base not in seen_bases:
                         seen_bases.add(base)
                         batch_urls.append(f"{base}{cdn_params}")
@@ -963,14 +973,47 @@ class GooglePhotosMixin:
                     active_jobs.append(job)
                 time.sleep(self.sync_sleep_sec)
             except Exception as e:
+                rpc_error = True
                 logger.warning("Error fetching album page %d (%s): %s", job["page"], job.get("url", ""), e)
 
         if expected_gen is not None and self._album_generation != expected_gen:
             return
 
-        with self._sources_lock:
-            all_urls = list(self.photo_sources) if len(self.photo_sources) >= len(discovered_urls) else discovered_urls
-            all_vids = list(self.video_bases | discovered_videos)
+        fresh_bases = set(fresh_urls_by_base.keys())
+        if is_full_refresh and roots_succeeded == len(target_urls) and not rpc_error and fresh_bases:
+            with self._sources_lock:
+                kept: List[str] = []
+                new_index = self.current_index
+                removed_stale = 0
+                for i, old_u in enumerate(self.photo_sources):
+                    ob = old_u.split("=")[0] if isinstance(old_u, str) and old_u.startswith("http") else old_u
+                    if ob in fresh_bases:
+                        kept.append(fresh_urls_by_base.get(ob, old_u))
+                    else:
+                        removed_stale += 1
+                        if i < self.current_index:
+                            new_index = max(0, new_index - 1)
+                kept_bases = {u.split("=")[0] for u in kept if isinstance(u, str)}
+                unseen = [u for b, u in fresh_urls_by_base.items() if b not in kept_bases]
+                if unseen:
+                    if self.shuffle:
+                        random.shuffle(unseen)
+                        lo = min(len(kept), max(0, new_index + 1))
+                        for u in unseen:
+                            kept.insert(random.randint(lo, len(kept)), u)
+                    else:
+                        kept.extend(unseen)
+                self.photo_sources = kept
+                self.current_index = min(new_index, len(self.photo_sources)) if self.photo_sources else 0
+                self.video_bases = {v for v in self.video_bases if not str(v).startswith("http")} | discovered_videos
+                all_urls = list(self.photo_sources)
+                all_vids = list(self.video_bases)
+            if removed_stale:
+                logger.info("Pruned %d stale Google Photos URL(s) absent from live album.", removed_stale)
+        else:
+            with self._sources_lock:
+                all_urls = list(self.photo_sources) if len(self.photo_sources) >= len(discovered_urls) else discovered_urls
+                all_vids = list(self.video_bases | discovered_videos)
 
         self._rebuild_recent_sources(ts_map=discovered_ts, ordered_fallback=discovered_urls)
 
@@ -1417,8 +1460,32 @@ class GooglePhotosMixin:
 
         return chosen
 
+    def _evict_dead_source_url(self, source: str) -> int:
+        """Removes a permanently failing/expired URL from `photo_sources` without losing deck position."""
+        if not source or not isinstance(source, str):
+            return 0
+        dead_base = source.split("=")[0] if source.startswith("http") else source
+        removed = 0
+        with self._sources_lock:
+            if not self.photo_sources:
+                return 0
+            kept: List[str] = []
+            new_index = self.current_index
+            for i, u in enumerate(self.photo_sources):
+                ub = u.split("=")[0] if isinstance(u, str) and u.startswith("http") else u
+                if ub == dead_base:
+                    removed += 1
+                    if i < self.current_index:
+                        new_index = max(0, new_index - 1)
+                else:
+                    kept.append(u)
+            if removed:
+                self.photo_sources = kept
+                self.current_index = min(new_index, len(self.photo_sources)) if self.photo_sources else 0
+        return removed
+
     def _download_raw_pil(self, source: str) -> Optional[Any]:
-        """Downloads and EXIF-transposes a raw PIL Image in RAM without cropping, with automatic local test photo fallback."""
+        """Downloads and EXIF-transposes a raw PIL Image in RAM without cropping."""
         if not PIL_AVAILABLE or not Image:
             return None
         try:
@@ -1442,6 +1509,7 @@ class GooglePhotosMixin:
                 req = urllib.request.Request(source, headers={"User-Agent": "Mozilla/5.0 (X11; Linux)"})
                 with urllib.request.urlopen(req, context=self.ssl_ctx, timeout=self.http_timeout) as res:
                     data = res.read()
+                self._consecutive_403s = 0
                 img = Image.open(io.BytesIO(data))
 
             if ImageOps:
@@ -1450,9 +1518,42 @@ class GooglePhotosMixin:
                 except Exception:
                     pass
             return img.convert("RGB")
+        except urllib.error.HTTPError as e:
+            logger.warning("Failed to download photo (%s...): %s", source[:60], e)
+            if (
+                e.code in (403, 404, 410)
+                and not self.is_demo_mode
+                and isinstance(source, str)
+                and source.startswith("http")
+            ):
+                self._evict_dead_source_url(source)
+                self._consecutive_403s = getattr(self, "_consecutive_403s", 0) + 1
+                last_ts = getattr(self, "_last_403_resync_ts", 0.0)
+                if (
+                    self._consecutive_403s >= 5
+                    and not getattr(self, "_is_syncing_album", False)
+                    and (time.time() - last_ts) >= 1800.0
+                    and getattr(self, "gphotos_urls", None)
+                ):
+                    self._last_403_resync_ts = time.time()
+                    self._consecutive_403s = 0
+                    logger.info(
+                        "Multiple Google Photos URLs returned HTTP %d; triggering background resync...",
+                        e.code,
+                    )
+                    self._start_background_sync(self.gphotos_urls)
+            if not os.path.exists(source) and (self.is_demo_mode or "unsplash.com" in str(source).lower()):
+                fallback_path = self._get_fallback_test_photo_path(source)
+                if fallback_path and os.path.exists(fallback_path):
+                    logger.info("Using local synthetic test photo fallback: %s", os.path.basename(fallback_path))
+                    try:
+                        return Image.open(fallback_path).convert("RGB")
+                    except Exception:
+                        pass
+            return None
         except Exception as e:
             logger.warning("Failed to download photo (%s...): %s", source[:60], e)
-            if not os.path.exists(source):
+            if not os.path.exists(source) and (self.is_demo_mode or "unsplash.com" in str(source).lower()):
                 fallback_path = self._get_fallback_test_photo_path(source)
                 if fallback_path and os.path.exists(fallback_path):
                     logger.info("Using local synthetic test photo fallback: %s", os.path.basename(fallback_path))
